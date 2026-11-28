@@ -2,7 +2,7 @@
 
 English · [简体中文](README_zh-CN.md) · [Releases](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
-> **Prerelease: [v0.1.5-beta](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta)** — waypoints, bundled/user-updatable EDTools data, HGE candidates, tighter route bounds and incremental verified results. [Notes and limitations](docs/releases/v0.1.5-beta.md). Latest stable remains v0.1.4-r1.
+> **Prerelease: [v0.1.5-beta.3](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta.3)** — HGE defaults and staged fallback, on top of the beta.2 agent CLI/Journal tools, waypoints, bundled EDTools data and incremental results. [Notes and limitations](docs/releases/v0.1.5-beta.3.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5-beta.3/EliteDangerousFilter.exe). Latest stable remains v0.1.4-r1.
 
 ![Elite Dangerous Filter: combine filters, plan equipment shopping and find your next destination](docs/social-preview.png)
 
