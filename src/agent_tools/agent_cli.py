@@ -234,8 +234,10 @@ def _hge(args):
                 'Network interruption or page limit; verified rows retained; rerun for a fresh scan.'),
         scanned=result['scanned'], server_count=result['total'],
         fetched_at=result.get('fetched_at'), returned=len(results), truncated=truncated)
-    payload = dict(criteria=_clean(vars(criteria)), results=results)
-    extras = dict(notes=result['notes'], errors=[result['error']] if result.get('error') else [])
+    applied = result.get('criteria', criteria)
+    payload = dict(criteria=_clean(vars(applied)), results=results)
+    extras = dict(notes=result['notes'], errors=[result['error']] if result.get('error') else [],
+                  fallback=result.get('fallback'))
     return payload, status, coverage, extras
 
 
@@ -544,9 +546,13 @@ OPERATIONS = {
     'search_hge': dict(description='HGE candidate systems by controller allegiance/state rules; '
                                   'not a live signal or spawn claim.',
                        schema=dict(reference=dict(type='string', required=True),
-                                   radius=dict(type='number > 0', required=True),
+                                   radius=dict(type='number > 0; default 50; the default 50 '
+                                                    'auto-expands to 100 when fewer than want',
+                                               required=False),
                                    material=dict(type='hge_materials key', required=False),
-                                   population=dict(type='option label, or a number equal to one option bound',
+                                   population=dict(type='option label or numeric bound; default 10B; '
+                                                        'the default 10B auto-falls back to 1M after '
+                                                        'radius expansion',
                                                    required=False),
                                    freshness=dict(type='option label, or a number equal to one option bound (hours)',
                                                   required=False),

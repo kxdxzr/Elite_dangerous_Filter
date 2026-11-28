@@ -4,7 +4,7 @@ Allegiance and current states must belong to the named controlling faction in
 the same system record. Pending/recovering and unrelated factions do not count.
 Freshness is system-record updated_at, NOT an independently dated faction fact.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import math
 
@@ -33,14 +33,18 @@ FRESHNESS_OPTIONS = {
     '近 24 小时': 24, '近 48 小时': 48, '近 72 小时': 72,
     '近 7 天': 168, '不限': None,
 }
+DEFAULT_RADIUS = 50
+FALLBACK_RADIUS = 100
+DEFAULT_POPULATION = '至少 100 亿'
+FALLBACK_POPULATION = '至少 100 万'
 
 
 @dataclass(frozen=True)
 class Criteria:
     reference: str = 'Sol'
-    radius: float = 50
+    radius: float = DEFAULT_RADIUS
     material: str = 'federal'
-    population: str = '人口大于 0'
+    population: str = DEFAULT_POPULATION
     freshness: str = '近 24 小时'
     want: int = 100
     max_pages: int = 25
@@ -189,9 +193,7 @@ def find_manufactured_trader(system, *, max_pages=25, stop=None, page_size=100):
     raise ValueError('Material-trader station page limit reached; evidence incomplete.')
 
 
-def search(criteria, *, stop=None, progress=None, now=None):
-    criteria.validate()
-    now = now or datetime.now(timezone.utc)
+def _search_once(criteria, *, stop=None, progress=None, now=None):
     conditions = [dict(type='distance', ref_system=criteria.reference.strip(),
                        min_ly=None, max_ly=float(criteria.radius), mode='inside')]
     minimum = POPULATION_OPTIONS[criteria.population]
@@ -232,3 +234,112 @@ def search(criteria, *, stop=None, progress=None, now=None):
                 fetched_at=now.isoformat(), criteria=criteria,
                 paused=bool(checkpoint.get('paused')), error=checkpoint.get('error', ''),
                 stopped=bool(stop is not None and stop.is_set()))
+
+
+def _system_key(row):
+    ident = row.get('id64')
+    if ident is not None:
+        return ('id64', ident)
+    return ('name', row.get('name'), row.get('x'), row.get('y'), row.get('z'))
+
+
+def _merge_results(base, extra, want):
+    rows = list(base['rows'])
+    seen = {_system_key(row) for row in rows}
+    for row in extra['rows']:
+        if len(rows) >= want:
+            break
+        key = _system_key(row)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append(row)
+    notes = list(base['notes'])
+    for note in extra['notes']:
+        if note not in notes:
+            notes.append(note)
+    base.update(
+        rows=rows,
+        scanned=base['scanned'] + extra['scanned'],
+        total=max(base['total'], extra['total']),
+        notes=notes,
+        fetched_at=extra['fetched_at'],
+        criteria=extra['criteria'],
+        paused=extra['paused'],
+        error=extra['error'],
+        stopped=extra['stopped'])
+    return base
+
+
+def _short(result, criteria, stop):
+    return (len(result['rows']) < criteria.want
+            and not result['stopped'] and not result['paused'] and not result['error']
+            and not (stop is not None and stop.is_set()))
+
+
+def search(criteria, *, stop=None, progress=None, now=None,
+           fallback_radius=FALLBACK_RADIUS, fallback_population=FALLBACK_POPULATION):
+    criteria.validate()
+    if fallback_radius is not None:
+        if (isinstance(fallback_radius, bool) or not math.isfinite(float(fallback_radius))
+                or float(fallback_radius) <= 0):
+            raise ValueError('回退搜索半径必须大于零')
+    if fallback_population is not None and (
+            not isinstance(fallback_population, str)
+            or fallback_population not in POPULATION_OPTIONS):
+        raise ValueError('请选择有效的人口回退档位')
+    now = now or datetime.now(timezone.utc)
+    primary = _search_once(criteria, stop=stop, progress=progress, now=now)
+    primary_hits, primary_scanned = len(primary['rows']), primary['scanned']
+    if not _short(primary, criteria, stop):
+        return primary
+
+    stages, stage_notes = [], []
+    base = criteria
+    radius = float(criteria.radius)
+    if (fallback_radius is not None and radius == float(DEFAULT_RADIUS)
+            and float(fallback_radius) > radius):
+        base = replace(criteria, radius=float(fallback_radius))
+        stages.append(base)
+        stage_notes.append(f'{radius:g} ly 内结果不足，已扩大到 {float(fallback_radius):g} ly')
+    if (base.population == DEFAULT_POPULATION and fallback_population is not None
+            and fallback_population != base.population):
+        stages.append(replace(base, population=fallback_population))
+        stage_notes.append(f'{float(base.radius):g} ly 内人口{base.population}的结果不足，'
+                           f'已回退到{fallback_population}')
+    if not stages:
+        return primary
+
+    combined, stage_info, applied_notes = primary, [], []
+    for stage, note in zip(stages, stage_notes):
+        if not _short(combined, criteria, stop):
+            break
+        eng._report(progress, note + '…')
+        try:
+            extra = _search_once(stage, stop=stop, progress=progress, now=now)
+        except Exception as exc:
+            combined['notes'].append(
+                f'回退到 {float(stage.radius):g} ly / {stage.population} 时出错：{exc}；保留已核实结果')
+            break
+        stage_info.append(dict(radius=stage.radius, population=stage.population,
+                               hits=len(extra['rows']), scanned=extra['scanned'],
+                               paused=extra['paused'], error=extra['error'],
+                               stopped=extra['stopped']))
+        applied_notes.append(note)
+        combined = _merge_results(combined, extra, criteria.want)
+    if stage_info:
+        combined['fallback'] = dict(
+            requested_population=criteria.population,
+            applied_population=combined['criteria'].population,
+            requested_radius=criteria.radius,
+            applied_radius=combined['criteria'].radius,
+            requested_want=criteria.want,
+            primary_hits=primary_hits,
+            primary_scanned=primary_scanned,
+            stages=stage_info)
+        notes = []
+        for note in (*applied_notes, *combined['notes']):
+            if note not in notes:
+                notes.append(note)
+        combined['notes'] = notes
+    return combined

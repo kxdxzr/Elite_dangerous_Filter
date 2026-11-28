@@ -13,7 +13,7 @@ NOW = datetime(2026, 10, 31, 12, tzinfo=timezone.utc)
 
 
 def system(allegiance='Federation', state='Election', **changes):
-    row = dict(id64=1, name='Candidate', x=1, y=0, z=0, population=1_000_000,
+    row = dict(id64=1, name='Candidate', x=1, y=0, z=0, population=10_000_000_000,
                controlling_minor_faction='Controller', allegiance='Empire',
                controlling_minor_faction_state='None', updated_at=NOW.isoformat(),
                minor_faction_presences=[dict(name='Controller', allegiance=allegiance, state=state)])
@@ -80,7 +80,90 @@ class HgeToolTests(unittest.TestCase):
         for value in (999_999, None, True, '1000000', float('inf'), -1):
             self.assertIsNone(tool.candidate(system(population=value), criteria, NOW))
         self.assertIsNone(tool.candidate(system(population=0), tool.Criteria(), NOW))
+        self.assertIsNone(tool.candidate(system(population=1_000_000), tool.Criteria(), NOW))
+        self.assertIsNotNone(tool.candidate(system(population=10_000_000_000), tool.Criteria(), NOW))
         self.assertIsNotNone(tool.candidate(system(population=None), tool.Criteria(population='不限'), NOW))
+
+    def test_default_radius_and_population_fallback_ladder(self):
+        self.assertEqual(tool.Criteria().radius, 50)
+        self.assertEqual(tool.Criteria().population, '至少 100 亿')
+        rich = system(name='Rich', id64=1, population=20_000_000_000)
+        wide = system(name='Wide Rich', id64=2, x=80, population=10_000_000_000)
+        modest = system(name='Modest', id64=3, x=90, population=1_000_000)
+        responses = [dict(count=1, results=[rich]),
+                     dict(count=2, results=[rich, wide]),
+                     dict(count=3, results=[rich, wide, modest])]
+        bounds, radii = [], []
+
+        def http(url, payload, **kwargs):
+            bounds.append(payload['filters']['population']['value'][0])
+            radii.append(payload['filters']['distance']['max'])
+            return copy.deepcopy(responses.pop(0))
+
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
+                patch.object(eng, '_http_json', side_effect=http):
+            result = tool.search(tool.Criteria(want=3), now=NOW)
+        self.assertEqual([row['name'] for row in result['rows']],
+                         ['Rich', 'Wide Rich', 'Modest'])
+        self.assertEqual(bounds, [10_000_000_000, 10_000_000_000, 1_000_000])
+        self.assertEqual(radii, [50.0, 100.0, 100.0])
+        self.assertEqual(result['criteria'].radius, 100.0)
+        self.assertEqual(result['criteria'].population, '至少 100 万')
+        self.assertEqual(result['fallback']['requested_radius'], 50)
+        self.assertEqual(result['fallback']['applied_radius'], 100.0)
+        self.assertEqual(result['fallback']['primary_hits'], 1)
+        self.assertEqual(result['fallback']['primary_scanned'], 1)
+        self.assertEqual([stage['radius'] for stage in result['fallback']['stages']],
+                         [100.0, 100.0])
+        self.assertEqual([stage['population'] for stage in result['fallback']['stages']],
+                         ['至少 100 亿', '至少 100 万'])
+        self.assertIn('50 ly 内结果不足，已扩大到 100 ly', result['notes'])
+        self.assertIn('100 ly 内人口至少 100 亿的结果不足，已回退到至少 100 万',
+                      result['notes'])
+
+    def test_radius_fallback_stops_before_population_relaxation(self):
+        rich = system(name='Rich', id64=1, population=20_000_000_000)
+        wide = system(name='Wide Rich', id64=2, x=80, population=10_000_000_000)
+        responses = [dict(count=1, results=[rich]),
+                     dict(count=2, results=[rich, wide])]
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
+                patch.object(eng, '_http_json',
+                             side_effect=lambda *a, **k: copy.deepcopy(responses.pop(0))):
+            result = tool.search(tool.Criteria(want=2), now=NOW)
+        self.assertEqual([row['name'] for row in result['rows']], ['Rich', 'Wide Rich'])
+        self.assertEqual(result['criteria'].radius, 100.0)
+        self.assertEqual(result['criteria'].population, '至少 100 亿')
+        self.assertEqual(len(result['fallback']['stages']), 1)
+        self.assertIn('50 ly 内结果不足，已扩大到 100 ly', result['notes'])
+        self.assertNotIn('100 ly 内人口至少 100 亿的结果不足，已回退到至少 100 万',
+                         result['notes'])
+
+    def test_no_fallback_when_enough_results_or_disabled(self):
+        response = dict(count=1, results=[system()])
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
+                patch.object(eng, '_http_json', return_value=copy.deepcopy(response)) as http:
+            enough = tool.search(tool.Criteria(want=1), now=NOW)
+        self.assertEqual(len(enough['rows']), 1)
+        self.assertNotIn('fallback', enough)
+        self.assertEqual(http.call_count, 1)
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
+                patch.object(eng, '_http_json', return_value=copy.deepcopy(response)) as http:
+            disabled = tool.search(tool.Criteria(want=2), fallback_radius=None,
+                                   fallback_population=None, now=NOW)
+        self.assertEqual(len(disabled['rows']), 1)
+        self.assertNotIn('fallback', disabled)
+        self.assertEqual(http.call_count, 1)
+
+    def test_custom_radius_is_not_auto_expanded(self):
+        response = dict(count=1, results=[system()])
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
+                patch.object(eng, '_http_json', return_value=copy.deepcopy(response)) as http:
+            result = tool.search(tool.Criteria(radius=20, want=2),
+                                 fallback_population=None, now=NOW)
+        self.assertEqual(len(result['rows']), 1)
+        self.assertNotIn('fallback', result)
+        self.assertEqual(http.call_count, 1)
+        self.assertEqual(http.call_args.args[1]['filters']['distance']['max'], 20.0)
 
     def test_validation_before_network(self):
         with patch.object(eng, 'search') as search:
@@ -90,6 +173,10 @@ class HgeToolTests(unittest.TestCase):
                             dict(require_manufactured_trader='yes')):
                 with self.subTest(changes=changes), self.assertRaises(ValueError):
                     tool.search(tool.Criteria(**changes))
+            with self.assertRaises(ValueError):
+                tool.search(tool.Criteria(), fallback_radius=0)
+            with self.assertRaises(ValueError):
+                tool.search(tool.Criteria(), fallback_population='bad')
             search.assert_not_called()
 
     def test_optional_manufactured_trader_checks_same_system_before_limit(self):
@@ -155,7 +242,8 @@ class HgeToolTests(unittest.TestCase):
         self.assertTrue(result['paused'])
         with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
                 patch.object(eng, '_http_json', side_effect=[dict(results=[system()], count=1), dict(results='bad')]):
-            result = tool.search(tool.Criteria(require_manufactured_trader=True), now=NOW)
+            result = tool.search(tool.Criteria(require_manufactured_trader=True),
+                                 fallback_radius=None, fallback_population=None, now=NOW)
         self.assertEqual(result['rows'], [])
         self.assertIn('部分候选的人造材料商人资料无法核实，未计入结果', result['notes'])
 

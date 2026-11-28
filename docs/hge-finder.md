@@ -25,7 +25,7 @@
 ## 操作
 
 - 默认参考星系 Sol，半径 50 ly；半径必须大于零，避免误发全银河扫描。
-- 人口下限下拉：不限、人口大于 0、至少 100 万、1000 万、1 亿、10 亿、100 亿。默认人口大于 0；这是用户筛选条件，不是新增的掉落规则。
+- 人口下限下拉：不限、人口大于 0、至少 100 万、1000 万、1 亿、10 亿、100 亿。默认至少 100 亿；若查询正常结束但核实结果少于“最多结果”，会先把半径从 50 ly 扩大到 100 ly，仍不足再以至少 100 万重查并合并结果。手动停止或网络中断时不自动回退。人口仍是用户筛选条件，不是新增的掉落规则。
 - 星系记录时效下拉：近 1、3、6、12、24、48、72 小时，近 7 天，不限；默认近 24 小时。
 - **可选“目标星系存在人造材料商人”**，默认不勾选。勾选后，在 HGE 规则等条件通过后，重新查询目标星系的站点，要求同一座站点明确属于该星系且 `material_trader = Manufactured`；Raw、Encoded、未知类型或邻近星系的商人不算。若星系数字身份同时可用，也需一致。只需至少一座符合的站点，不要求站点与 HGE 控制派系相同。
 - 启用商人条件时，结果增加“人造材料商人站点”证据列；此选项随会话保存，旧会话默认关闭。未勾选时不增加商人网络请求，也不声称该星系一定没有商人。商人资料不明、核验页数耗尽或异常时，不计入匹配结果，且不占用结果名额；网络暂时失败仍保留此前已核实的部分结果。时效下拉仍针对星系记录，不对商人资料另作同一时效的保证。
@@ -48,6 +48,6 @@ Open **HGE candidate system finder** from the main-window tools. Rules are user-
 
 The real HGE signal owner may differ from the controlling faction. This tool neither detects live signals nor guarantees materials, and may miss valid in-game sites. Verify in game.
 
-The table above defines the seven rule groups. All materials means any matching group, not a requirement to match every material. Population and age are readonly dropdowns. Defaults: Sol, 50 ly, population above zero, record within 24 hours, at most 100 results and 25 pages. Available population minima: unrestricted, above zero, 1/10/100 million, 1/10 billion. Record-age choices: 1/3/6/12/24/48/72 hours, 7 days, unrestricted.
+The table above defines the seven rule groups. All materials means any matching group, not a requirement to match every material. Population and age are readonly dropdowns. Defaults: Sol, 50 ly, population at least 10 billion, record within 24 hours, at most 100 results and 25 pages. Available population minima: unrestricted, above zero, 1/10/100 million, 1/10 billion. If a normally completed search returns fewer than the requested result count, it first expands the radius from 50 ly to 100 ly; if still short, it retries at a population of at least 1 million and merges the results. Manually stopped or network-interrupted searches do not retry. Record-age choices: 1/3/6/12/24/48/72 hours, 7 days, unrestricted.
 
 Record age is based on **system updated_at**, not an independently dated faction state or signal lifetime. Missing, invalid and future timestamps fail an enabled age restriction. Results are snapshots, not continuously refreshed state. Each search fetches new candidates; no HGE result cache, saved results or CSV export. Settings persist. Sorting and system-name copying are supported. Stops/transient errors retain verified partial results; the next search starts fresh. The common Spansh request governor still applies. No matches is not proof of in-game absence; page/result caps can leave the search incomplete.

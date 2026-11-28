@@ -54,6 +54,8 @@ class HgeGuiTests(unittest.TestCase):
         self.assertEqual(win.title(), 'HGE 可能星系查找器')
         for key in ('material', 'population', 'freshness'):
             self.assertEqual(str(win.control_widgets[key]['state']), 'readonly')
+        self.assertEqual(win.session_variables['radius'].get(), '50')
+        self.assertEqual(win.session_variables['population'].get(), '至少 100 亿')
         self.assertFalse(hasattr(win, 'export_csv'))
         self.assertFalse(win.session_variables['require_manufactured_trader'].get())
         win.session_variables['require_manufactured_trader'].set(True)
@@ -119,6 +121,7 @@ class HgeGuiTests(unittest.TestCase):
     def test_network_partial_rows_and_invalid_saved_choices(self):
         self.app._tool_states['hge'] = dict(material='bad', population='bad', freshness='bad')
         win = self.app.hge_window()
+        self.assertEqual(win.session_variables['population'].get(), '至少 100 亿')
         self.assertEqual(win.criteria(), tool.Criteria())
         result = self.result()
         result.update(paused=True, error='offline', notes=['网络暂时异常，已保留核实结果；可继续检索'])

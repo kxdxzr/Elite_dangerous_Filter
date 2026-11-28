@@ -20,7 +20,8 @@ def open_window(app):
     win.geometry('1280x720')
     win.minsize(1000, 580)
     variables = {key: tk.StringVar(win, value=value) for key, value in dict(
-        reference='Sol', radius='50', material='federal', population='人口大于 0',
+        reference='Sol', radius=str(tool.DEFAULT_RADIUS), material='federal',
+        population=tool.DEFAULT_POPULATION,
         freshness='近 24 小时', want='100', max_pages='25').items()}
     variables['require_manufactured_trader'] = tk.BooleanVar(win, value=False)
     form = ttk.Frame(win, padding=8)
@@ -55,7 +56,7 @@ def open_window(app):
     app.bind_tool_state('hge', win, variables)
     # Readonly controls must not retain invalid selections from hand-edited sessions.
     for key, choices, default in (('material', tool.MATERIAL_LABELS, 'federal'),
-                                  ('population', tool.POPULATION_OPTIONS, '人口大于 0'),
+                                  ('population', tool.POPULATION_OPTIONS, tool.DEFAULT_POPULATION),
                                   ('freshness', tool.FRESHNESS_OPTIONS, '近 24 小时')):
         if variables[key].get() not in choices:
             variables[key].set(default)

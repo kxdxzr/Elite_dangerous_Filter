@@ -109,6 +109,10 @@ CATALOG = {
     '至少 1 亿': 'At least 100 million',
     '至少 10 亿': 'At least 1 billion',
     '至少 100 亿': 'At least 10 billion',
+    '50 ly 内结果不足，已扩大到 100 ly':
+        'Fewer results within 50 ly; expanded the search to 100 ly.',
+    '100 ly 内人口至少 100 亿的结果不足，已回退到至少 100 万':
+        'Fewer results at 10 billion population within 100 ly; fell back to at least 1 million.',
     '星系记录时效': 'System record age',
     '近 1 小时': 'Last 1 hour',
     '近 3 小时': 'Last 3 hours',

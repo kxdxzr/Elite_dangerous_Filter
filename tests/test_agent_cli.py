@@ -273,6 +273,33 @@ class ToolAdapterTests(unittest.TestCase):
         self.assertEqual(captured['criteria'].population, '最少1万')
         self.assertEqual(captured['criteria'].freshness, '近1天')
 
+    def test_hge_defaults_and_reports_fallback_ladder(self):
+        requested = {}
+        result = dict(rows=[], total=0, scanned=0,
+                      notes=['50 ly 内结果不足，已扩大到 100 ly',
+                             '100 ly 内人口至少 100 亿的结果不足，已回退到至少 100 万',
+                             '候选分页已取完'],
+                      fetched_at='2026-11-10T00:00:00Z', paused=False, error='', stopped=False,
+                      criteria=agent_cli.hge_tool.Criteria(
+                          radius=100.0, population='至少 100 万'),
+                      fallback=dict(requested_population='至少 100 亿',
+                                    applied_population='至少 100 万',
+                                    requested_radius=50, applied_radius=100.0,
+                                    requested_want=100, primary_hits=0, primary_scanned=0,
+                                    stages=[dict(radius=100.0, population='至少 100 亿'),
+                                            dict(radius=100.0, population='至少 100 万')]))
+        with patch('agent_cli.hge_tool.search',
+                   lambda criteria, stop=None: requested.update(criteria=criteria) or result):
+            response = run('search_hge', dict(reference='Sol', radius=50))
+        self.assertEqual(response['status'], 'ok')
+        self.assertEqual(requested['criteria'].radius, 50)
+        self.assertEqual(requested['criteria'].population, '至少 100 亿')
+        self.assertEqual(response['criteria']['radius'], 100.0)
+        self.assertEqual(response['criteria']['population'], '至少 100 万')
+        self.assertEqual(response['fallback']['requested_radius'], 50)
+        self.assertEqual(response['fallback']['applied_radius'], 100.0)
+        self.assertEqual(response['fallback']['requested_population'], '至少 100 亿')
+
     def test_hge_rejects_unmatched_numeric_option(self):
         with patch('agent_cli.hge_tool.POPULATION_OPTIONS', {'不限': None}), \
                 patch('agent_cli.hge_tool.FRESHNESS_OPTIONS', {'不限': None}):
