@@ -38,7 +38,7 @@ Network (Spansh unless noted): `resolve_system`, `search_systems`, `search_stati
 
 Use `describe` for each operation's exact argument schema. Notable semantics:
 
-- `search_hge`: `population`/`freshness` accept either the option label or a number equal to one option's bound (e.g. `freshness: 168`); see `options` group `hge_freshness_options`. Defaults are 50 ly and at least 10 billion population. When using those defaults and a normally completed query returns fewer than `want`, it first expands the radius to 100 ly, then retries at at least 1 million population if still short, merging the results. The response reports the applied values in `criteria` and the requested/applied values and stages in `fallback`; stopped or network-interrupted searches do not retry. Faction states come from system records, not live signal spawns.
+- `search_hge`: `population`/`freshness` accept either the option label or a number equal to one option's bound (e.g. `freshness: 168`); see `options` group `hge_freshness_options`. Defaults are 50 ly and at least 10 billion population. When using those defaults and a normally completed query returns fewer than `want`, it first expands the radius to 100 ly, then lowers population stepwise to 1 billion, 100 million, 10 million and 1 million, merging results and stopping when enough are found. The response reports the applied values in `criteria` and the requested/applied values and stages in `fallback`; stopped or network-interrupted searches do not retry. Faction states come from system records, not live signal spawns.
 - `search_engineer_shopping`: `purchases` is the list of everything to buy (AND semantics, not OR); each entry is `{name, class?, rating?, weapon_mode?, discounted? (default true), fresh_days?}`. `destination` accepts an `engineer_destinations` entry or a system name.
 - `search_waypoint_route`: optimizes over the queried candidate pools only, never a galaxy-wide optimum; per-group pool completeness is in `coverage.pools`, and "no route over complete pools" is still `ok`.
 - `search_rare_goods`: `reference` must be one of the 138 rare-commodity source systems (case-insensitive; see `rare_goods_sources`), otherwise the request is rejected unless `allow_unknown_source` is set.
@@ -75,7 +75,7 @@ stdin 传 UTF-8 JSON 请求，或用 `--input 文件`（`--pretty` 缩进输出�
 
 各操作的精确参数用 `describe` 查看。要点：
 
-- `search_hge`：`population`/`freshness` 可传选项标签，也可传等于某选项边界的数字（如 `freshness: 168`），见 `options` 组 `hge_freshness_options`。默认 50 ly、至少 100 亿人口；使用这些默认值且正常完成但核实结果少于 `want` 时，先把半径扩大到 100 ly，仍不足再以至少 100 万重查并合并结果。此时响应里的 `criteria` 是实际使用的范围与人口档位，`fallback` 记录请求值、实际值和各回退阶段；停止或网络中断不触发回退。派系状态取自星系记录，不是实时信号刷点。
+- `search_hge`：`population`/`freshness` 可传选项标签，也可传等于某选项边界的数字（如 `freshness: 168`），见 `options` 组 `hge_freshness_options`。默认 50 ly、至少 100 亿人口；使用默认值且正常完成但结果少于 `want` 时，先扩大到 100 ly，仍不足依次降到 10 亿、1 亿、1000 万、100 万并合并结果，足够时停止。响应里的 `criteria` 是实际使用的范围与人口档位，`fallback` 记录请求值、实际值和各回退阶段；停止或网络中断不触发回退。派系状态取自星系记录，不是实时信号刷点。
 - `search_engineer_shopping`：`purchases` 是要买齐的全部商品（"与"关系，不是"或"）；每项为 `{name, class?, rating?, weapon_mode?, discounted?（默认 true）, fresh_days?}`；`destination` 可用 `engineer_destinations` 条目或星系名。
 - `search_waypoint_route`：只在已查询的候选池内优化，不是全银河最优；各组候选池完整性见 `coverage.pools`，池完整但无路仍返回 `ok`。
 - `search_rare_goods`：`reference` 必须是 138 个稀有商品来源星系之一（大小写不敏感，见 `rare_goods_sources`），否则拒绝请求，除非设置 `allow_unknown_source`。

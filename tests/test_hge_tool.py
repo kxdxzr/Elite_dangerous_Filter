@@ -92,6 +92,9 @@ class HgeToolTests(unittest.TestCase):
         modest = system(name='Modest', id64=3, x=90, population=1_000_000)
         responses = [dict(count=1, results=[rich]),
                      dict(count=2, results=[rich, wide]),
+                     dict(count=2, results=[rich, wide]),
+                     dict(count=2, results=[rich, wide]),
+                     dict(count=2, results=[rich, wide]),
                      dict(count=3, results=[rich, wide, modest])]
         bounds, radii = [], []
 
@@ -105,8 +108,9 @@ class HgeToolTests(unittest.TestCase):
             result = tool.search(tool.Criteria(want=3), now=NOW)
         self.assertEqual([row['name'] for row in result['rows']],
                          ['Rich', 'Wide Rich', 'Modest'])
-        self.assertEqual(bounds, [10_000_000_000, 10_000_000_000, 1_000_000])
-        self.assertEqual(radii, [50.0, 100.0, 100.0])
+        self.assertEqual(bounds, [10_000_000_000, 10_000_000_000, 1_000_000_000,
+                                  100_000_000, 10_000_000, 1_000_000])
+        self.assertEqual(radii, [50.0, 100.0, 100.0, 100.0, 100.0, 100.0])
         self.assertEqual(result['criteria'].radius, 100.0)
         self.assertEqual(result['criteria'].population, '至少 100 万')
         self.assertEqual(result['fallback']['requested_radius'], 50)
@@ -114,12 +118,25 @@ class HgeToolTests(unittest.TestCase):
         self.assertEqual(result['fallback']['primary_hits'], 1)
         self.assertEqual(result['fallback']['primary_scanned'], 1)
         self.assertEqual([stage['radius'] for stage in result['fallback']['stages']],
-                         [100.0, 100.0])
+                         [100.0] * 5)
         self.assertEqual([stage['population'] for stage in result['fallback']['stages']],
-                         ['至少 100 亿', '至少 100 万'])
+                         ['至少 100 亿', '至少 10 亿', '至少 1 亿', '至少 1000 万', '至少 100 万'])
         self.assertIn('50 ly 内结果不足，已扩大到 100 ly', result['notes'])
-        self.assertIn('100 ly 内人口至少 100 亿的结果不足，已回退到至少 100 万',
+        self.assertIn('100 ly 内人口至少 1000 万的结果不足，已回退到至少 100 万',
                       result['notes'])
+
+    def test_population_fallback_stops_at_first_sufficient_threshold(self):
+        rich = system(name='Rich', id64=1)
+        billion = system(name='Billion', id64=2, population=1_000_000_000)
+        responses = [dict(count=1, results=[rich]), dict(count=1, results=[rich]),
+                     dict(count=2, results=[rich, billion])]
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
+                patch.object(eng, '_http_json',
+                             side_effect=lambda *a, **k: copy.deepcopy(responses.pop(0))) as http:
+            result = tool.search(tool.Criteria(want=2), now=NOW)
+        self.assertEqual(http.call_count, 3)
+        self.assertEqual(result['criteria'].population, '至少 10 亿')
+        self.assertEqual([row['name'] for row in result['rows']], ['Rich', 'Billion'])
 
     def test_radius_fallback_stops_before_population_relaxation(self):
         rich = system(name='Rich', id64=1, population=20_000_000_000)

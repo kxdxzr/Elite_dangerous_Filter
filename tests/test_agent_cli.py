@@ -277,7 +277,7 @@ class ToolAdapterTests(unittest.TestCase):
         requested = {}
         result = dict(rows=[], total=0, scanned=0,
                       notes=['50 ly 内结果不足，已扩大到 100 ly',
-                             '100 ly 内人口至少 100 亿的结果不足，已回退到至少 100 万',
+                             '100 ly 内人口至少 1000 万的结果不足，已回退到至少 100 万',
                              '候选分页已取完'],
                       fetched_at='2026-11-10T00:00:00Z', paused=False, error='', stopped=False,
                       criteria=agent_cli.hge_tool.Criteria(
@@ -287,6 +287,9 @@ class ToolAdapterTests(unittest.TestCase):
                                     requested_radius=50, applied_radius=100.0,
                                     requested_want=100, primary_hits=0, primary_scanned=0,
                                     stages=[dict(radius=100.0, population='至少 100 亿'),
+                                            dict(radius=100.0, population='至少 10 亿'),
+                                            dict(radius=100.0, population='至少 1 亿'),
+                                            dict(radius=100.0, population='至少 1000 万'),
                                             dict(radius=100.0, population='至少 100 万')]))
         with patch('agent_cli.hge_tool.search',
                    lambda criteria, stop=None: requested.update(criteria=criteria) or result):

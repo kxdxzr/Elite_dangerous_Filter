@@ -304,9 +304,20 @@ def search(criteria, *, stop=None, progress=None, now=None,
         stage_notes.append(f'{radius:g} ly 内结果不足，已扩大到 {float(fallback_radius):g} ly')
     if (base.population == DEFAULT_POPULATION and fallback_population is not None
             and fallback_population != base.population):
-        stages.append(replace(base, population=fallback_population))
-        stage_notes.append(f'{float(base.radius):g} ly 内人口{base.population}的结果不足，'
-                           f'已回退到{fallback_population}')
+        target = POPULATION_OPTIONS[fallback_population]
+        thresholds = [(label, value) for label, value in POPULATION_OPTIONS.items()
+                      if value is not None and 0 < value < POPULATION_OPTIONS[base.population]
+                      and (target is None or value >= target)]
+        thresholds.sort(key=lambda item: item[1], reverse=True)
+        labels = [label for label, _ in thresholds]
+        if fallback_population not in labels:
+            labels.append(fallback_population)
+        previous = base.population
+        for label in labels:
+            stages.append(replace(base, population=label))
+            stage_notes.append(f'{float(base.radius):g} ly 内人口{previous}的结果不足，'
+                               f'已回退到{label}')
+            previous = label
     if not stages:
         return primary
 

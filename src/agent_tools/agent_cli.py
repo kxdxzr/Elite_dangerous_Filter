@@ -551,7 +551,7 @@ OPERATIONS = {
                                                required=False),
                                    material=dict(type='hge_materials key', required=False),
                                    population=dict(type='option label or numeric bound; default 10B; '
-                                                        'the default 10B auto-falls back to 1M after '
+                                                        'the default 10B falls back stepwise to 1M after '
                                                         'radius expansion',
                                                    required=False),
                                    freshness=dict(type='option label, or a number equal to one option bound (hours)',
