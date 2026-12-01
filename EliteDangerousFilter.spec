@@ -22,6 +22,7 @@ a = Analysis(
     pathex=[str(project / "src")],
     binaries=[],
     datas=[(str(project / "LICENSE"), "."),
+           (str(project / 'assets' / 'outfitting' / 'default-rules.json'), 'assets/outfitting'),
            (str(project / 'assets' / 'edtools' / 'default.json'), 'assets/edtools')],
     hiddenimports=["powerplay_gui", "powerplay_tool", "rare_goods", "exe_smoke_test", "exe_session_test",
                    "pve_gui", "pve_tool", "pve_access", "pve_cache", "res_systems", "faction_options", "i18n", "localized_tk",

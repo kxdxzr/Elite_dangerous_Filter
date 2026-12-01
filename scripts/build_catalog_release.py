@@ -12,7 +12,7 @@ import catalog_updates
 def build(source, output, summary, previous=None):
     package = catalog_updates.validate(json.loads(Path(source).read_text(encoding='utf-8')))
     content = (json.dumps(package, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    manifest = dict(format=catalog_updates.FORMAT, engine=1, version=package['version'],
+    manifest = dict(format=catalog_updates.FORMAT, engine=package['engine'], version=package['version'],
                     file='catalog.json', sha256=hashlib.sha256(content).hexdigest(), summary=summary)
     changes = None
     if previous:
@@ -24,7 +24,9 @@ def build(source, output, summary, previous=None):
         changes = dict(added=[after[i] for i in sorted(after.keys()-before.keys())],
                        removed=[before[i] for i in sorted(before.keys()-after.keys())],
                        changed=[dict(before=before[i], after=after[i]) for i in sorted(before.keys() & after.keys())
-                                if before[i] != after[i]])
+                                if before[i] != after[i]],
+                       unverified_exclusions=dict(before=old.get('unverified_exclusions', []),
+                                                  after=package.get('unverified_exclusions', [])))
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     (output / 'catalog.json').write_bytes(content)

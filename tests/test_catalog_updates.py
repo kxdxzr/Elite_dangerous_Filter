@@ -74,6 +74,27 @@ class CatalogUpdateTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 updates.validate(data)
 
+    def test_engine2_unverified_exclusions_are_data_driven_and_validated(self):
+        data = package()
+        data['engine'] = 2
+        data['unverified_exclusions'] = [
+            dict(name='New Ordinary Module', reason='Pending identity review',
+                 **{'class': 2, 'rating': 'A'})]
+        catalog_data = updates.as_catalog(updates.validate(data))
+        self.assertEqual(catalog_data['release_engine'], 2)
+        evidence = tool.check_station(dict(type='Orbis Starport', modules=[data['module_facts'][1]]),
+                                      tool.build_criteria('Sol', 500), catalog_data)
+        self.assertTrue(evidence['matched'])
+        self.assertEqual(evidence['required'], 1)
+        invalid = copy.deepcopy(data)
+        invalid['unverified_exclusions'][0]['reason'] = ''
+        with self.assertRaises(ValueError):
+            updates.validate(invalid)
+        invalid = copy.deepcopy(data)
+        invalid['engine'] = 1
+        with self.assertRaises(ValueError):
+            updates.validate(invalid)
+
     def test_future_names_use_release_groups_not_old_allowlist(self):
         data = updates.as_catalog(package())
         self.assertEqual(len(catalog.prepare(data)['items']), 3)

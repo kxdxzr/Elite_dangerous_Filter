@@ -10,7 +10,10 @@ import json
 import tarfile
 import urllib.request
 import urllib.error
+import sys
+from pathlib import Path
 from datetime import datetime, timezone
+from functools import lru_cache
 
 import filter_engine as eng
 from field_options import BUNDLED_OPTIONS
@@ -90,6 +93,23 @@ def restricted_spec(name, cls):
     return (name == 'Shield Generator' and cls == 1) or (name == 'Frame Shift Drive' and cls == 8)
 
 
+@lru_cache(maxsize=1)
+def default_unverified_exclusions():
+    """Read bundled data-only rules; malformed rules must not silently broaden scope."""
+    import catalog_updates
+    root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
+    rules = json.loads((root / 'assets' / 'outfitting' / 'default-rules.json').read_text(encoding='utf-8'))
+    return catalog_updates.validate_unverified_exclusions(rules.get('unverified_exclusions'))
+
+
+def excluded_unverified_spec(item, exclusions=None):
+    """Match explicitly reviewed name/class/rating exclusions, not ID aliases."""
+    if exclusions is None:
+        exclusions = default_unverified_exclusions()
+    return any(item.get('name') == row['name'] and item.get('class') == row['class']
+               and item.get('rating') == row['rating'] for row in exclusions)
+
+
 def is_special(item):
     return item.get('catalog_group') == 'merc' or item.get('category') == 'mercgear' or item.get('name') in SPECIAL_MODULES
 
@@ -107,8 +127,7 @@ def is_free_hangar(item):
 
 def excluded_hangar(item):
     sym = symbol(item)
-    return (is_free_hangar(item) or item.get('name') == 'Mk II Vessel Hangar'
-            or sym.startswith('int_fighterbaymk2_')
+    return (is_free_hangar(item)
             or item.get('name') in ('Large Planetary Vehicle Hangar', 'Mk II Large Planetary Vehicle Hangar')
             or sym.startswith(('int_largebuggybay_', 'int_mkiilargebuggybay_')))
 
@@ -156,13 +175,14 @@ def prepare(catalog):
     Conflicts are resolved against station evidence, not by arbitrary precedence.
     """
     result = dict(catalog)
-    if catalog.get('release_engine') == 1:
+    if catalog.get('release_engine') in (1, 2):
         # Validated release packages already classify every numeric ID. Do not
         # run the old bundled name allowlist over newly released equipment.
         return result
     combined = [*catalog.get('items', []), *catalog.get('special_items', [])]
     items = {variant(item): item for item in combined if variant(item) and not is_special(item) and ordinary(item.get('name', ''))
-             and not restricted_spec(item.get('name'), item.get('class'))}
+             and not restricted_spec(item.get('name'), item.get('class'))
+             and not excluded_unverified_spec(item)}
     special = {variant(item): item for item in combined if variant(item) and is_special(item)}
     result['items'] = list(items.values())
     result['special_items'] = list(special.values())
@@ -237,12 +257,14 @@ def supplement(content, items):
                         continue
                     item = dict(name=name, ed_symbol=entry['symbol'],
                                 **{'class': entry['class'], 'rating': entry['rating']})
-                    items.setdefault(variant(item), item)
+                    if not excluded_unverified_spec(item):
+                        items.setdefault(variant(item), item)
 
 
 def required_pairs():
     return {(name, cls, rating) for name, pairs in BUNDLED_MODULE_PAIRS.items()
-            if ordinary(name) for cls, rating in pairs if not restricted_spec(name, cls)}
+            if ordinary(name) for cls, rating in pairs if not restricted_spec(name, cls)
+            and not excluded_unverified_spec(dict(name=name, **{'class': cls, 'rating': rating}))}
 
 
 def catalogue_issues(items):
@@ -290,11 +312,13 @@ def load(stop=None, progress=None, refresh=False, http=None, archive_fetch=None,
     archive_fetch = archive_fetch or download_archive
     path = data_file(CACHE_NAME)
     cached = session_store.load(path)
+    exclusions = default_unverified_exclusions()
     valid = (not refresh and isinstance(cached, dict) and cached.get('schema') == SCHEMA
-            and cached.get('revision') == REVISION and isinstance(cached.get('items'), list)
-            and cached['items'] and cached.get('fingerprint') == fingerprint(cached)
-            and cached.get('identity_revision') == identity.REVISION and cached.get('module_facts')
-            and not cached.get('issues'))
+             and cached.get('revision') == REVISION and isinstance(cached.get('items'), list)
+             and cached['items'] and cached.get('fingerprint') == fingerprint(cached)
+             and cached.get('identity_revision') == identity.REVISION and cached.get('module_facts')
+             and cached.get('unverified_exclusions') == exclusions
+             and not cached.get('issues'))
     if valid:
         return cached
     items = {variant(item): item for item in cached['items']} if valid else {}
@@ -312,7 +336,9 @@ def load(stop=None, progress=None, refresh=False, http=None, archive_fetch=None,
                     special[ident] = clean(item)
                 elif item.get('ship') and (name in ARMOURS or 'Alloy' in name or 'Composite' in name):
                     armour[(item['ship'], ident)] = clean(item)
-                elif name in BUNDLED_MODULE_PAIRS and ordinary(name) and not restricted_spec(name, item.get('class')):
+                elif (name in BUNDLED_MODULE_PAIRS and ordinary(name)
+                      and not restricted_spec(name, item.get('class'))
+                      and not excluded_unverified_spec(item)):
                     items[ident] = clean(item)
 
     def fetch(filters):
@@ -347,13 +373,15 @@ def load(stop=None, progress=None, refresh=False, http=None, archive_fetch=None,
     issues = catalogue_issues(list(items.values()))
     result = prepare(dict(schema=SCHEMA, revision=REVISION, built_at=datetime.now(timezone.utc).isoformat(),
                   items=list(items.values()),
+                  unverified_exclusions=exclusions,
                   special_items=list(special.values()), special_checked=include_special,
                   special_issues=special_issues(list(special.values())),
                   special_errors=[],
                   armours=list(armour.values()), ships=list(BUNDLED_OPTIONS['stations/ships']),
                   issues=issues))
     facts = (facts_fetch or identity.download_facts)()
-    result = prepare(identity.canonical_catalog(result, facts, ordinary, restricted_spec))
+    result = prepare(identity.canonical_catalog(
+        result, facts, ordinary, restricted_spec, excluded_unverified_spec))
     # Hull armour also has a stable ID, while keeping the observed ship label.
     _, fact_symbols = identity.indexes(facts)
     for item in result['armours']:

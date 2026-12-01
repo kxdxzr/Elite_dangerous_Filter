@@ -164,6 +164,7 @@ def check_station(row, criteria, catalog, *, stock_only=False):
         return result  # Cheap evidence checks precede the large inventory walk.
     requirements = [item for item in catalog.get('items', [])
                     if not catalogue.excluded_hangar(item)
+                    and not catalogue.excluded_unverified_spec(item, catalog.get('unverified_exclusions'))
                     and (criteria.universal_limpets or not catalogue.is_universal_limpet(item))
                     and (criteria.ax_weapons or not catalogue.is_ax(item))]
     if criteria.universal_limpets and not {(7, 'A'), (7, 'C')}.issubset(
@@ -400,11 +401,15 @@ def search(criteria, want=100, max_pages=25, stop=None, progress=None, catalog=N
                       special_errors=catalog.get('special_errors', []) if criteria.special_equipment else [])
         if catalog.get('module_facts'):
             notes.append('目录按数字物品ID去重，不要求工程师专售规格及限定科技配件。')
+        for excluded in catalog.get('unverified_exclusions', catalogue.default_unverified_exclusions()):
+            notes.append(f"满配件范围暂不包含身份待核实的 {excluded['name']} "
+                         f"{excluded['class']}{excluded['rating']}；不代表该规格不存在或无库存。")
         contexts, seen = {}, set()
         anchors = anchor_conditions(dict(catalog, items=[item for item in catalog['items']
-                                    if (criteria.ax_weapons or not catalogue.is_ax(item))
-                                    and (criteria.universal_limpets or not catalogue.is_universal_limpet(item))
-                                    and not catalogue.excluded_hangar(item)]))
+                                     if (criteria.ax_weapons or not catalogue.is_ax(item))
+                                     and (criteria.universal_limpets or not catalogue.is_universal_limpet(item))
+                                     and not catalogue.excluded_unverified_spec(item, catalog.get('unverified_exclusions'))
+                                     and not catalogue.excluded_hangar(item)]))
 
         def needs_power_context(row):
             name = row.get('system_name')

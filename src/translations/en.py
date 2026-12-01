@@ -104,6 +104,8 @@ CATALOG = {
     '全部材料': 'All materials',
     '人口下限': 'Minimum population',
     '人口大于 0': 'Population above 0',
+    '满配件范围暂不包含身份待核实的 Mk II Cargo Rack 6D；不代表该规格不存在或无库存。':
+        'The full-outfitting scope temporarily excludes Mk II Cargo Rack 6D pending identity verification; this does not prove it does not exist or is out of stock.',
     '至少 100 万': 'At least 1 million',
     '至少 1000 万': 'At least 10 million',
     '至少 1 亿': 'At least 100 million',

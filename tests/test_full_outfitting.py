@@ -54,7 +54,7 @@ class FullOutfittingTests(unittest.TestCase):
         self.assertFalse(evidence['matched'])
         self.assertIn('AX装备目录不完整，无法确认齐全', evidence['problems'])
 
-    def test_free_hangars_not_required_but_paid_hangars_and_other_free_items_are(self):
+    def test_free_hangars_not_required_but_standard_hangars_and_other_free_items_are(self):
         paid = dict(name='Vessel Hangar', ed_symbol='int_fighterbay_size5_class1',
                     **{'class': 5, 'rating': 'D'})
         free = [dict(paid, ed_symbol=sym) for sym in (
@@ -71,7 +71,7 @@ class FullOutfittingTests(unittest.TestCase):
         evidence = tool.check_station(row, self.criteria, data)
         self.assertEqual(len(evidence['missing']), 2)
 
-    def test_mkii_vessel_and_large_vehicle_hangars_excluded_but_standard_hangars_remain(self):
+    def test_mkii_vessel_required_but_large_vehicle_hangars_excluded(self):
         hangars = [dict(name=name, ed_symbol=sym, **{'class': 5, 'rating': 'D'}) for name, sym in (
             ('Mk II Vessel Hangar', 'int_fighterbaymk2_size5_class1'),
             ('Vessel Hangar', 'int_fighterbay_size5_class1'),
@@ -81,10 +81,13 @@ class FullOutfittingTests(unittest.TestCase):
         data = dict(self.catalog, items=[*self.items, *hangars])
         row = dict(self.row, modules=[*self.items, *hangars[1:]])
         evidence = tool.check_station(row, self.criteria, data)
-        self.assertTrue(evidence['matched'])
-        self.assertEqual(evidence['required'], len(self.items) + 2)
+        self.assertFalse(evidence['matched'])
+        self.assertEqual(len(evidence['missing']), 1)
+        self.assertEqual(evidence['required'], len(self.items) + 3)
+        row['modules'].append(hangars[0])
+        self.assertTrue(tool.check_station(row, self.criteria, data)['matched'])
         row['modules'] = self.items
-        self.assertEqual(len(tool.check_station(row, self.criteria, data)['missing']), 2)
+        self.assertEqual(len(tool.check_station(row, self.criteria, data)['missing']), 3)
 
     def test_universal_controllers_optional_and_both_variants_required_when_enabled(self):
         universal = [dict(name='Universal Multi Limpet Controller',

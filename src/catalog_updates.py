@@ -22,6 +22,24 @@ LOCK = threading.RLock()
 GROUPS = {'ordinary', 'power', 'ax', 'merc', 'excluded', 'armour'}
 
 
+def validate_unverified_exclusions(rows):
+    if not isinstance(rows, list):
+        raise ValueError('待核实规格排除列表无效')
+    seen = set()
+    for item in rows:
+        if (not isinstance(item, dict) or set(item) != {'name', 'class', 'rating', 'reason'}
+                or not isinstance(item['name'], str) or not item['name'].strip()
+                or type(item['class']) is not int or not 0 <= item['class'] <= 8
+                or item['rating'] not in tuple('ABCDEFGHI')
+                or not isinstance(item['reason'], str) or not item['reason'].strip()):
+            raise ValueError('待核实规格排除项无效')
+        key = (item['name'].casefold(), item['class'], item['rating'])
+        if key in seen:
+            raise ValueError('待核实规格排除项重复')
+        seen.add(key)
+    return copy.deepcopy(rows)
+
+
 def version(value):
     if not isinstance(value, str) or not re.fullmatch(r'\d{4}\.\d{2}\.\d{2}\.\d{1,6}', value):
         raise ValueError('清单版本格式无效')
@@ -51,8 +69,12 @@ def validate(package):
     if not isinstance(package, dict) or package.get('format') != FORMAT:
         raise ValueError('清单格式不兼容，请升级程序')
     version(package.get('version'))
-    if type(package.get('engine')) is not int or package['engine'] != 1:
+    if type(package.get('engine')) is not int or package['engine'] not in (1, 2):
         raise ValueError('清单规则不兼容，请升级程序')
+    if package['engine'] == 2:
+        validate_unverified_exclusions(package.get('unverified_exclusions'))
+    elif 'unverified_exclusions' in package:
+        raise ValueError('清单规则版本不支持待核实规格')
     if not isinstance(package.get('sources'), list) or not package['sources'] or not all(
             isinstance(x, str) and x for x in package['sources']):
         raise ValueError('清单缺少来源版本')
@@ -130,7 +152,7 @@ def check(fetch=download):
     _, ver, url, tag = max(candidates)
     manifest = json.loads(fetch(url, 128 * 1024))
     if (not isinstance(manifest, dict) or manifest.get('version') != ver
-            or manifest.get('format') != FORMAT or manifest.get('engine') != 1
+            or manifest.get('format') != FORMAT or manifest.get('engine') not in (1, 2)
             or manifest.get('file') != 'catalog.json'
             or not re.fullmatch(r'[0-9a-f]{64}', str(manifest.get('sha256', '')))
             or not isinstance(manifest.get('summary'), str)):
@@ -145,6 +167,8 @@ def install(manifest, fetch=download):
     package = validate(json.loads(content))
     if package['version'] != manifest['version']:
         raise ValueError('清单版本不匹配')
+    if 'engine' in manifest and package['engine'] != manifest['engine']:
+        raise ValueError('清单规则版本不匹配')
     with LOCK:
         try:
             previous = read_package()
@@ -181,5 +205,6 @@ def as_catalog(package):
                 special_items=groups['merc'], armours=groups['armour'], ships=package['ships'],
                 module_facts=package['module_facts'], issues=[], special_issues=[],
                 special_errors=[], release_version=package['version'],
-                release_sources=package['sources'], release_engine=1,
+                 release_sources=package['sources'], release_engine=package['engine'],
+                 unverified_exclusions=package.get('unverified_exclusions', []),
                 built_at=package.get('built_at', ''), identity_revision=package['version'])
