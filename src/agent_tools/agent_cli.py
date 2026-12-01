@@ -221,7 +221,10 @@ def _hge(args):
             raw[key] = match
     kwargs = _criteria_kwargs(hge_tool.Criteria, raw)
     criteria = hge_tool.Criteria(**kwargs).validate()
-    result = hge_tool.search(criteria, stop=args['stop'])
+    if 'radius' in raw:
+        result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=None)
+    else:
+        result = hge_tool.search(criteria, stop=args['stop'])
     results, truncated = _rows(result['rows'], args['return_rows'], args['fields'])
     stopped = bool(result.get('stopped')) or _stopped(args)
     failed = bool(result.get('paused') or result.get('error'))
@@ -546,13 +549,13 @@ OPERATIONS = {
     'search_hge': dict(description='HGE candidate systems by controller allegiance/state rules; '
                                   'not a live signal or spawn claim.',
                        schema=dict(reference=dict(type='string', required=True),
-                                   radius=dict(type='number > 0; default 50; the default 50 '
-                                                    'auto-expands to 100 when fewer than want',
+                                   radius=dict(type='number > 0; omitted defaults to 50 and may '
+                                                    'expand to 100; explicit values are strict',
                                                required=False),
                                    material=dict(type='hge_materials key', required=False),
                                    population=dict(type='option label or numeric bound; default 10B; '
-                                                        'the default 10B falls back stepwise to 1M after '
-                                                        'radius expansion',
+                                                        'the default 10B falls back stepwise to 1M '
+                                                        'after any permitted radius expansion',
                                                    required=False),
                                    freshness=dict(type='option label, or a number equal to one option bound (hours)',
                                                   required=False),

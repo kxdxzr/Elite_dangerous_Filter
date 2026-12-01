@@ -266,7 +266,7 @@ class ToolAdapterTests(unittest.TestCase):
         with patch('agent_cli.hge_tool.POPULATION_OPTIONS', tables['POPULATION_OPTIONS']), \
                 patch('agent_cli.hge_tool.FRESHNESS_OPTIONS', tables['FRESHNESS_OPTIONS']), \
                 patch('agent_cli.hge_tool.search',
-                      lambda criteria, stop=None: captured.update(criteria=criteria) or result):
+                      lambda criteria, stop=None, **kwargs: captured.update(criteria=criteria) or result):
             response = run('search_hge', dict(reference='Sol', radius=50,
                                               population=10000, freshness=24))
         self.assertEqual(response['status'], 'ok')
@@ -293,7 +293,7 @@ class ToolAdapterTests(unittest.TestCase):
                                             dict(radius=100.0, population='至少 100 万')]))
         with patch('agent_cli.hge_tool.search',
                    lambda criteria, stop=None: requested.update(criteria=criteria) or result):
-            response = run('search_hge', dict(reference='Sol', radius=50))
+            response = run('search_hge', dict(reference='Sol'))
         self.assertEqual(response['status'], 'ok')
         self.assertEqual(requested['criteria'].radius, 50)
         self.assertEqual(requested['criteria'].population, '至少 100 亿')
@@ -302,6 +302,26 @@ class ToolAdapterTests(unittest.TestCase):
         self.assertEqual(response['fallback']['requested_radius'], 50)
         self.assertEqual(response['fallback']['applied_radius'], 100.0)
         self.assertEqual(response['fallback']['requested_population'], '至少 100 亿')
+
+    def test_hge_explicit_50_is_strict_but_omitted_radius_can_expand(self):
+        calls = []
+        def once(criteria, **kwargs):
+            calls.append((criteria.radius, criteria.population))
+            return dict(rows=[], scanned=0, total=0, notes=['候选分页已取完'],
+                        fetched_at='2026-11-10T00:00:00Z', criteria=criteria,
+                        paused=False, error='', stopped=False)
+        with patch.object(agent_cli.hge_tool, '_search_once', side_effect=once):
+            explicit = run('search_hge', {'reference': 'Sol', 'radius': 50, 'want': 1})
+            explicit_calls = list(calls)
+            calls.clear()
+            default = run('search_hge', {'reference': 'Sol', 'want': 1})
+            default_calls = list(calls)
+        self.assertEqual(explicit['criteria']['radius'], 50)
+        self.assertTrue(all(radius == 50 for radius, _ in explicit_calls))
+        self.assertEqual([population for _, population in explicit_calls],
+                         ['至少 100 亿', '至少 10 亿', '至少 1 亿', '至少 1000 万', '至少 100 万'])
+        self.assertEqual(default_calls[:2], [(50, '至少 100 亿'), (100, '至少 100 亿')])
+        self.assertEqual(default['criteria']['radius'], 100)
 
     def test_hge_rejects_unmatched_numeric_option(self):
         with patch('agent_cli.hge_tool.POPULATION_OPTIONS', {'不限': None}), \

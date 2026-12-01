@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文 · [发行版本](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
-> **测试版：[v0.1.5-beta.3](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta.3)** — HGE 默认值与自动回退，并包含 beta.2 的 CLI／Journal 工具、途经规划、本地 EDTools 清单和增量结果。[功能及限制](docs/releases/v0.1.5-beta.3.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5-beta.3/EliteDangerousFilter.exe)。最新正式版仍为 v0.1.4-r1。
+> **测试版：[v0.1.5-beta.4](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta.4)** — HGE CLI 显式指定的半径严格遵守，省略时保留自动回退。[功能及限制](docs/releases/v0.1.5-beta.4.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5-beta.4/EliteDangerousFilter.exe)。最新正式版仍为 v0.1.4-r1。
 
 ![Elite Dangerous Filter：组合条件筛选、装备采购与活动选址](docs/social-preview-zh.png)
 
