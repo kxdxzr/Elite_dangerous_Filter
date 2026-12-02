@@ -950,7 +950,7 @@ def match_candidate(kind, row, conditions, coord_cache, filters, missing):
                 positive = [x for x in conditions if x.get("type") != "distance"
                             and _server_name(kind, x["field"]) == sf and x["op"] in ("in", "=")]
                 exact = len(positive) == 1
-            if sf in filters and exact and not c.get("fresh_days") and c.get('discounted') is None:
+            if sf in filters and exact and not c.get("fresh_days") and c.get('discounted') is None and not c.get('weapon_mode'):
                 # 有集成新鲜度时服务端没筛过时间, 不能信任, 必须本地复核
                 continue
             missing.add(f)
@@ -1518,59 +1518,63 @@ def carrier_parking_search(ref_system, radius_ly=30,
 
 def midpoint_search(name_a, name_b, want=20, populated_only=False,
                     exclude_permit=False, max_pages=10, progress=None,
-                    corrections=None):
+                    corrections=None, stop=None):
     """找离 A、B 两系中点最近的星系。
     星系名打错自动纠正(记入 corrections), 不存在抛 ValueError(带建议)。
     返回 (info, rows): info={a, b, mid, ab}。"""
     if corrections is None:
         corrections = []
-    _report(progress, '解析参考星系', phase='resolve')
-    canon_a, ca, fa = resolve_ref((name_a or "").strip())
-    canon_b, cb, fb = resolve_ref((name_b or "").strip())
-    if fa:
-        corrections.append(((name_a or "").strip(), canon_a))
-    if fb:
-        corrections.append(((name_b or "").strip(), canon_b))
-    mid = ((ca[0] + cb[0]) / 2.0, (ca[1] + cb[1]) / 2.0, (ca[2] + cb[2]) / 2.0)
-    ab = dist3(ca, cb)
-    rows, total, page = [], 0, 0
-    exhausted = False
-    while len(rows) < want and page < max_pages:
-        p = {"filters": {}, "size": 100, "page": page,
-             "sort": [{"distance": {"direction": "asc"}}],
-             "reference_coords": {"x": mid[0], "y": mid[1], "z": mid[2]}}
-        d = _http_json(f"{SPansh_BASE}/systems/search", p)
-        if page == 0:
-            total = d.get("count", 0)
-        rs = d.get("results", [])
-        if not rs:
-            exhausted = True
-            break
-        for r in rs:
-            if is_excluded_system("systems", r):
-                continue
-            try:
-                rc = (float(r["x"]), float(r["y"]), float(r["z"]))
-            except (KeyError, TypeError, ValueError):
-                continue
-            if populated_only and not (r.get("population") or 0) > 0:
-                continue
-            if exclude_permit and r.get("needs_permit"):
-                continue
-            r["_d_mid"] = round(dist3(rc, mid), 2)
-            r["_d_a"] = round(dist3(rc, ca), 2)
-            r["_d_b"] = round(dist3(rc, cb), 2)
-            rows.append(r)
-            if len(rows) >= want:
+    with request_control.context(stop):
+        request_control.RequestControl.check(stop)
+        _report(progress, '解析参考星系', phase='resolve')
+        canon_a, ca, fa = resolve_ref((name_a or "").strip())
+        canon_b, cb, fb = resolve_ref((name_b or "").strip())
+        if fa:
+            corrections.append(((name_a or "").strip(), canon_a))
+        if fb:
+            corrections.append(((name_b or "").strip(), canon_b))
+        mid = ((ca[0] + cb[0]) / 2.0, (ca[1] + cb[1]) / 2.0, (ca[2] + cb[2]) / 2.0)
+        ab = dist3(ca, cb)
+        rows, total, page = [], 0, 0
+        exhausted = False
+        while len(rows) < want and page < max_pages:
+            request_control.RequestControl.check(stop)
+            p = {"filters": {}, "size": 100, "page": page,
+                 "sort": [{"distance": {"direction": "asc"}}],
+                 "reference_coords": {"x": mid[0], "y": mid[1], "z": mid[2]}}
+            d = _http_json(f"{SPansh_BASE}/systems/search", p)
+            request_control.RequestControl.check(stop)
+            if page == 0:
+                total = d.get("count", 0)
+            rs = d.get("results", [])
+            if not rs:
+                exhausted = True
                 break
-        _report(progress, f"已找 {len(rows)}/{want}...",
-                phase="page", done=len(rows), work_total=want, stage='目标结果',
-                scanned=len(rows), hits=len(rows), total=total,
-                page=page + 1, pages=max_pages, want=want)
-        if len(rs) < 100:
-            exhausted = True
-            break
-        page += 1
+            for r in rs:
+                if is_excluded_system("systems", r):
+                    continue
+                try:
+                    rc = (float(r["x"]), float(r["y"]), float(r["z"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if populated_only and not (r.get("population") or 0) > 0:
+                    continue
+                if exclude_permit and r.get("needs_permit"):
+                    continue
+                r["_d_mid"] = round(dist3(rc, mid), 2)
+                r["_d_a"] = round(dist3(rc, ca), 2)
+                r["_d_b"] = round(dist3(rc, cb), 2)
+                rows.append(r)
+                if len(rows) >= want:
+                    break
+            _report(progress, f"已找 {len(rows)}/{want}...",
+                    phase="page", done=len(rows), work_total=want, stage='目标结果',
+                    scanned=len(rows), hits=len(rows), total=total,
+                    page=page + 1, pages=max_pages, want=want)
+            if len(rs) < 100:
+                exhausted = True
+                break
+            page += 1
     info = {"a": canon_a, "b": canon_b, "mid": tuple(round(v, 2) for v in mid),
             "ab": round(ab, 2), "complete": exhausted or len(rows) >= want}
     return info, rows

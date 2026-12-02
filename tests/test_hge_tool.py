@@ -296,3 +296,12 @@ class HgeToolTests(unittest.TestCase):
             self.assertTrue(result['stopped'])
             self.assertEqual(result['rows'], [])
             http.assert_not_called()
+
+    def test_fallback_error_is_surfaced_on_combined_result(self):
+        with patch.object(tool, '_search_once', side_effect=[
+            dict(rows=[], total=0, scanned=0, complete=True, notes=['候选分页已取完'],
+                 stopped=False, paused=False, error=None),
+            RuntimeError('fallback boom'),
+        ]):
+            result = tool.search(tool.Criteria(want=2), fallback_radius=200, fallback_population=None, now=NOW)
+        self.assertEqual(result['error'], 'fallback boom')

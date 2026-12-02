@@ -480,6 +480,14 @@ class SearchTests(unittest.TestCase):
             {"a": (0, 0, 0), "b": (60, 0, 0)}, [])
         self.assertEqual(payload["filters"]["x"]["value"], [20, 30])
 
+    def test_midpoint_search_respects_stop_event(self):
+        stop = threading.Event()
+        stop.set()
+        with patch.object(engine, "resolve_ref") as resolve_ref:
+            with self.assertRaises(InterruptedError):
+                engine.midpoint_search("Sol", "Deciat", stop=stop)
+        resolve_ref.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -81,6 +81,15 @@ def _number(value, label):
     return value
 
 
+def _flag(table, key, default=False):
+    value = table.get(key, default)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f'{key} must be a boolean')
+    return value
+
+
 def _clean(value):
     if isinstance(value, float) and not math.isfinite(value):
         return None
@@ -401,14 +410,16 @@ def _rare_goods(args):
         raise ValueError('reference must be a rare-commodity source system')
     canonical = next((name for name in rare_goods.SOURCE_SYSTEMS
                       if name.casefold() == reference.casefold()), None)
-    if canonical is None and not args.get('allow_unknown_source'):
+    allow_unknown = _flag(args, 'allow_unknown_source', False)
+    all_powers = _flag(args, 'all_powers', False)
+    if canonical is None and not allow_unknown:
         raise ValueError(f'{reference!r} is not a known rare-commodity source system; '
                          'see options group rare_goods_sources, or pass allow_unknown_source=true')
     power = args.get('power') or powerplay_tool.POWERS[0]
     power = powerplay_tool.normalize_power(power)
     info, groups = powerplay_tool.search_powerplay(
         reference=canonical or reference, power=power,
-        all_powers=bool(args.get('all_powers', False)),
+        all_powers=all_powers,
         min_ly=_number(args.get('min_ly', 200), 'min_ly'),
         max_ly=_number(args.get('max_ly', 220), 'max_ly'),
         max_pages=_limit(args, 'max_pages', 20, 1, 1000), stop=args['stop'])
@@ -436,9 +447,10 @@ def _midpoint(args):
     info, rows = eng.midpoint_search(
         args.get('system_a', ''), args.get('system_b', ''),
         want=_limit(args, 'want', 20, 1, 200),
-        populated_only=bool(args.get('populated_only', False)),
-        exclude_permit=bool(args.get('exclude_permit', False)),
-        max_pages=_limit(args, 'max_pages', 10, 1, 100))
+        populated_only=_flag(args, 'populated_only', False),
+        exclude_permit=_flag(args, 'exclude_permit', False),
+        max_pages=_limit(args, 'max_pages', 10, 1, 100),
+        stop=args['stop'])
     results, truncated = _rows(rows, args['return_rows'], args['fields'])
     stopped = _stopped(args)
     complete = bool(info.get('complete')) and not stopped

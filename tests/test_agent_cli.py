@@ -488,6 +488,29 @@ class ToolAdapterTests(unittest.TestCase):
         self.assertEqual(response['coverage']['midpoint'], [1.0, 2.0, 3.0])
         self.assertEqual(response['coverage']['ab_ly'], 654.2)
 
+    def test_midpoint_rejects_string_boolean_and_passes_stop(self):
+        bad = run('search_midpoint', dict(system_a='Sol', system_b='Deciat', populated_only='false'))
+        self.assertEqual(bad['error']['code'], 'invalid_request')
+        seen = {}
+        info = dict(a='Sol', b='Deciat', mid=(1.0, 2.0, 3.0), ab=654.2, complete=True)
+        def fake_midpoint(*args, **kwargs):
+            seen['stop'] = kwargs.get('stop')
+            return info, [dict(name='M')]
+        with patch('agent_cli.eng.midpoint_search', fake_midpoint):
+            ok = run('search_midpoint', dict(system_a='Sol', system_b='Deciat', populated_only=True))
+        self.assertEqual(ok['status'], 'ok')
+        self.assertIsNotNone(seen['stop'])
+
+    def test_hge_fallback_error_marks_partial_and_incomplete(self):
+        result = dict(rows=[], total=0, scanned=0, complete=True,
+                      notes=['候选分页已取完'], stopped=False, paused=False,
+                      error='fallback boom')
+        with patch('agent_cli.hge_tool.search', lambda *a, **kw: result):
+            response = run('search_hge', dict(material='imperial'))
+        self.assertEqual(response['status'], 'partial')
+        self.assertFalse(response['coverage']['complete'])
+        self.assertEqual(response['errors'], ['fallback boom'])
+
 
 class ProcessTests(unittest.TestCase):
     def setUp(self):

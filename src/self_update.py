@@ -149,7 +149,7 @@ def prepare_update(release, target):
                       backup=str(folder / 'previous.exe'), failed=str(folder / 'failed.exe'),
                       ready=str(folder / 'ready'), go=str(folder / 'go'), log=str(folder / 'update.log'))
         atomic_write(config, json.dumps(values).encode('utf-8'))
-        powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         process = subprocess.Popen([str(powershell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                                     '-File', str(script), '-Config', str(config)],
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
@@ -164,4 +164,8 @@ def prepare_update(release, target):
         return prepared
     except Exception:
         staged.unlink(missing_ok=True)
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
         raise

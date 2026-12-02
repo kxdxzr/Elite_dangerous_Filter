@@ -58,9 +58,10 @@ def read(name=ACTIVE):
         stat = path.stat()
         stamp = (stat.st_mtime_ns, stat.st_size)
         key = str(path)
-        cached = _memory.get(key)
-        if cached and cached[0] == stamp:
-            return cached[1]
+        with _lock:
+            cached = _memory.get(key)
+            if cached and cached[0] == stamp:
+                return cached[1]
         with path.open('rb') as stream:
             body = stream.read(2 * MAX_BYTES + 1024 * 1024 + 1)
         if len(body) > 2 * MAX_BYTES + 1024 * 1024:
@@ -81,7 +82,8 @@ def read(name=ACTIVE):
                     return None
             if value.get('generation') != generation(records):
                 return None
-        _memory[key] = (stamp, value)
+        with _lock:
+            _memory[key] = (stamp, value)
         return value
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
@@ -89,8 +91,9 @@ def read(name=ACTIVE):
 
 def write(name, value):
     content = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
-    atomic_write(path_for(name), content)
-    _memory.pop(str(path_for(name)), None)
+    with _lock:
+        atomic_write(path_for(name), content)
+        _memory.pop(str(path_for(name)), None)
 
 
 def active_snapshot():

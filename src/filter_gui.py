@@ -178,7 +178,12 @@ class SuggestPopup:
         self.anchor = None
 
     def visible_for(self, widget):
-        return self.win is not None and self.anchor is widget
+        if self.win is None or self.anchor is not widget:
+            return False
+        try:
+            return bool(self.win.winfo_exists())
+        except tk.TclError:
+            return False
 
     def show(self, widget, items, on_pick):
         self.hide()
@@ -1488,6 +1493,9 @@ class App:
         if before_destroy is not None:
             before_destroy()
         self._closing = True
+        stop = getattr(self, "_stop", None)
+        if stop is not None:
+            stop.set()
         self.root.destroy()
 
     def load(self):
@@ -1574,10 +1582,11 @@ class App:
 
         def work():
             try:
+                work_conds = copy.deepcopy(conds)
                 corr = []
                 notes = []
                 rows, total, scanned = eng.search(
-                    kind, conds, want=want, max_pages=maxpages,
+                    kind, work_conds, want=want, max_pages=maxpages,
                     progress=lambda msg, info=None: self._post(
                         self.root, self._apply_progress, msg, info or {}),
                     corrections=corr,
@@ -1589,7 +1598,7 @@ class App:
                 fo.save_module_specs()
                 # 把纠正应用回界面条件 (距离参考点 + 船/模块值段落), 展示用纠正后的值
                 for old, new in corr:
-                    for c in conds:
+                    for c in work_conds:
                         if c.get("type") == "distance":
                             if c.get("ref_system") == old:
                                 c["ref_system"] = new
@@ -1600,9 +1609,9 @@ class App:
                             c["text"] = new
                 # 展示用归一化副本 (规格解析为整数/大写, 与引擎口径一致)
                 try:
-                    dconds = eng.normalize_conditions(kind, conds)
+                    dconds = eng.normalize_conditions(kind, work_conds)
                 except (ValueError, eng.Contradiction):
-                    dconds = conds
+                    dconds = work_conds
 
                 def show():
                     if self._stop is not search_stop:

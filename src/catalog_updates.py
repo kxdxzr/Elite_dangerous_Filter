@@ -192,6 +192,7 @@ def rollback():
             os.replace(data_file(ACTIVE), data_file(PREVIOUS))
             return '内置目录'
         atomic_write(data_file(ACTIVE), json.dumps(old, ensure_ascii=False).encode('utf-8'))
+        Path(data_file(PREVIOUS)).unlink(missing_ok=True)
     return old['version']
 
 

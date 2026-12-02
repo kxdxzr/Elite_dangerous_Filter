@@ -51,6 +51,18 @@ class WeaponMountTests(unittest.TestCase):
         legacy.pop('weapon_mode')
         self.assertTrue(eng.match_field('stations', response['results'][0], legacy))
 
+    def test_search_rejects_missing_modules_when_weapon_mode_required(self):
+        import filter_engine as eng
+        cond = dict(field='modules', op='in', values=['Beam Laser'],
+                    **{'class': [2], 'rating': ['D'], 'weapon_mode': 'Gimballed'})
+        response = dict(count=1, results=[dict(id=1, name='No modules field')])
+        notes = []
+        with patch.object(eng, '_http_json', return_value=response), \
+                patch.object(eng.fo, 'get_options', return_value=['Beam Laser']):
+            rows, _, _ = eng.search('stations', [cond], want=1, notes=notes)
+        self.assertEqual(rows, [])
+        self.assertTrue(any('modules' in note for note in notes))
+
     def test_same_rating_does_not_imply_same_mount(self):
         self.assertEqual(specification_labels(['Beam Laser'], ['2D', '2E']),
                          {'2D': '2D（固定／万向）', '2E': '2E（炮塔）'})

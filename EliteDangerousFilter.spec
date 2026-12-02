@@ -31,7 +31,8 @@ a = Analysis(
                      "engineer_shopping_gui", "engineer_shopping", "form_scroll",
                       "full_outfitting_gui", "full_outfitting", "outfitting_catalog", "outfitting_identity", "catalog_updates",
                          "outfitting_snapshot", "hge_gui", "hge_tool", "edtools_snapshot",
-                         "waypoint_route", "waypoint_route_gui", "route_geometry", "translations"] + [
+                         "waypoint_route", "waypoint_route_gui", "route_geometry", "translations",
+                         "release_updates", "self_update", "journal_gui", "journal_location"] + [
         "translations." + path.stem for path in (project / "src" / "translations").glob("*.py")
         if path.stem != "__init__"
     ],

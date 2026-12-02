@@ -5,6 +5,7 @@ import os
 import threading
 import urllib.parse
 import urllib.request
+from file_io import atomic_write
 from runtime_paths import data_file
 from module_spec_pairs import BUNDLED_MODULE_PAIRS
 
@@ -46,8 +47,7 @@ def _load_disk():
 
 def _save_disk(d):
     try:
-        with open(CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False)
+        atomic_write(CACHE_FILE, json.dumps(d, ensure_ascii=False).encode("utf-8"))
     except Exception:
         pass
 
@@ -121,8 +121,7 @@ def _bg_refresh(kind, field):
                     _mem[key] = merged
                     disk = _load_disk()
                     disk[key] = merged
-                _save_disk(disk)
-                with _lock:
+                    _save_disk(disk)
                     _refreshed.add(key)
         except Exception:
             pass
@@ -138,28 +137,30 @@ def get_options(kind, field):
     其他枚举字段走缓存+网络, 布尔/数值/自由文本返回 []。"""
     key = f"{kind}/{field}"
     with _lock:
-        hit = key in _mem
-        opts = list(_mem[key]) if hit else None
-    if hit:
-        if key in BUNDLED_OPTIONS:
+        if key in _mem:
+            opts = list(_mem[key])
+            should_refresh = key in BUNDLED_OPTIONS
+        elif key in BUNDLED_OPTIONS:
+            disk = _load_disk()
+            cached = disk.get(key) if isinstance(disk.get(key), list) else []
+            merged = _merge_lists(BUNDLED_OPTIONS[key], cached)
+            _mem[key] = merged
+            if merged != cached:
+                disk[key] = merged
+                _save_disk(disk)
+            opts = list(merged)
+            should_refresh = True
+        else:
+            disk = _load_disk()
+            if key in disk and isinstance(disk[key], list):
+                _mem[key] = disk[key]
+                return list(disk[key])
+            opts = None
+            should_refresh = False
+    if opts is not None:
+        if should_refresh:
             _bg_refresh(kind, field)
         return opts
-    if key in BUNDLED_OPTIONS:
-        disk = _load_disk()
-        cached = disk.get(key) if isinstance(disk.get(key), list) else []
-        merged = _merge_lists(BUNDLED_OPTIONS[key], cached)
-        with _lock:
-            _mem[key] = merged
-        if merged != cached:
-            disk[key] = merged
-            _save_disk(disk)
-        _bg_refresh(kind, field)
-        return list(merged)
-    disk = _load_disk()
-    if key in disk and isinstance(disk[key], list):
-        with _lock:
-            _mem[key] = disk[key]
-        return list(disk[key])
     try:
         d = _http_json(f"{BASE}/{kind}/field_values/{field}")
         opts = _norm_values(d)
@@ -167,9 +168,10 @@ def get_options(kind, field):
         opts = []
     with _lock:
         _mem[key] = opts
-    if opts:
-        disk[key] = opts
-        _save_disk(disk)
+        if opts:
+            disk = _load_disk()
+            disk[key] = opts
+            _save_disk(disk)
     return list(opts)
 
 
@@ -294,8 +296,7 @@ def save_module_specs():
                             "rating": v["rating"], 'pairs': v.get('pairs', [])} for v in _specs.values()}
         _specs_dirty = False
     try:
-        with open(SPECS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
+        atomic_write(SPECS_FILE, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
         return True
     except Exception:
         with _lock:

@@ -41,6 +41,13 @@ class CatalogUpdateTests(unittest.TestCase):
         self.assertEqual(updates.read_package()['version'], '2026.10.21.1')
         self.assertEqual(updates.rollback(), '2026.10.20.1')
 
+    def test_second_rollback_returns_to_original_catalogue(self):
+        self.install(package())
+        self.install(package('2026.10.21.1'))
+        self.assertEqual(updates.rollback(), '2026.10.20.1')
+        self.assertEqual(updates.rollback(), '内置目录')
+        self.assertIsNone(updates.read_package())
+
     def test_bad_hash_and_incompatible_package_leave_active_unchanged(self):
         self.install(package())
         before = Path(updates.data_file(updates.ACTIVE)).read_bytes()

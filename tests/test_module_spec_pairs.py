@@ -71,6 +71,6 @@ class ModulePairTests(unittest.TestCase):
 
     def test_cache_write_failure_can_be_retried(self):
         fo.learn_module_specs([dict(name='New Module', **{'class': 3, 'rating': 'A'})])
-        with patch('builtins.open', side_effect=OSError('read only')):
+        with patch('file_io.os.replace', side_effect=OSError('read only')):
             self.assertFalse(fo.save_module_specs())
         self.assertTrue(fo.save_module_specs())

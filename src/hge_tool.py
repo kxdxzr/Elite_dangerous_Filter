@@ -329,6 +329,7 @@ def search(criteria, *, stop=None, progress=None, now=None,
         try:
             extra = _search_once(stage, stop=stop, progress=progress, now=now)
         except Exception as exc:
+            combined['error'] = str(exc)
             combined['notes'].append(
                 f'回退到 {float(stage.radius):g} ly / {stage.population} 时出错：{exc}；保留已核实结果')
             break
