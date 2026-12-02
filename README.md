@@ -2,7 +2,7 @@
 
 English · [简体中文](README_zh-CN.md) · [Releases](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
-> **Prerelease: [v0.1.5-beta.4](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta.4)** — explicit HGE CLI radii are strict; omitted radii retain automatic fallback. [Notes and limitations](docs/releases/v0.1.5-beta.4.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5-beta.4/EliteDangerousFilter.exe). Latest stable remains v0.1.4-r1.
+> **Prerelease: [v0.1.5-beta.5](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta.5)** — bug fixes across weapon-mount filtering, HGE fallback reporting, midpoint cancellation, catalogue rollback, atomic cache writes, GUI lifecycle and PyInstaller hidden imports. [Notes and limitations](docs/releases/v0.1.5-beta.5.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5-beta.5/EliteDangerousFilter.exe). Latest stable remains v0.1.4-r1.
 
 ![Elite Dangerous Filter: combine filters, plan equipment shopping and find your next destination](docs/social-preview.png)
 
