@@ -193,12 +193,14 @@ def find_manufactured_trader(system, *, max_pages=25, stop=None, page_size=100):
     raise ValueError('Material-trader station page limit reached; evidence incomplete.')
 
 
-def _search_once(criteria, *, stop=None, progress=None, now=None):
+def _search_once(criteria, *, stop=None, progress=None, now=None, population_upper=None):
     conditions = [dict(type='distance', ref_system=criteria.reference.strip(),
                        min_ly=None, max_ly=float(criteria.radius), mode='inside')]
     minimum = POPULATION_OPTIONS[criteria.population]
     if minimum is not None:
         conditions.append(dict(field='population', op='>' if minimum == 0 else '>=', text=minimum))
+    if population_upper is not None:
+        conditions.append(dict(field='population', op='<', text=population_upper))
     hours = FRESHNESS_OPTIONS[criteria.freshness]
     if hours is not None:
         conditions.append(dict(field='last_updated_at', op='>=', text=(now - timedelta(hours=hours)).isoformat()))
@@ -226,7 +228,8 @@ def _search_once(criteria, *, stop=None, progress=None, now=None):
     checkpoint, notes = {}, []
     rows, total, scanned = eng.search('systems', conditions, want=criteria.want,
                                      max_pages=criteria.max_pages, row_filter=verify,
-                                     stop=stop, progress=progress, notes=notes, resume=checkpoint)
+                                     stop=stop, progress=progress, notes=notes, resume=checkpoint,
+                                     http=lambda url, payload: eng._http_json(url, payload, compressed=True))
     if checkpoint.get('error'):
         notes = [n for n in notes if n != '网络暂时异常，已保留核实结果；可继续检索']
         notes.append('网络暂时异常，已保留核实结果；重新查询获取最新候选')
@@ -277,8 +280,17 @@ def _short(result, criteria, stop):
             and not (stop is not None and stop.is_set()))
 
 
+def _exhausted(result):
+    """Only a genuinely exhausted, uncapped pool can safely be excluded later."""
+    total = result.get('total')
+    return (not result.get('stopped') and not result.get('paused') and not result.get('error')
+            and isinstance(total, (int, float)) and 0 <= total < 10000
+            and '候选分页已取完' in result.get('notes', ()))
+
+
 def search(criteria, *, stop=None, progress=None, now=None,
-           fallback_radius=FALLBACK_RADIUS, fallback_population=FALLBACK_POPULATION):
+           fallback_radius=FALLBACK_RADIUS, fallback_population=FALLBACK_POPULATION,
+           fallback_from_radius=DEFAULT_RADIUS):
     criteria.validate()
     if fallback_radius is not None:
         if (isinstance(fallback_radius, bool) or not math.isfinite(float(fallback_radius))
@@ -297,7 +309,7 @@ def search(criteria, *, stop=None, progress=None, now=None,
     stages, stage_notes = [], []
     base = criteria
     radius = float(criteria.radius)
-    if (fallback_radius is not None and radius == float(DEFAULT_RADIUS)
+    if (fallback_radius is not None and radius == float(fallback_from_radius)
             and float(fallback_radius) > radius):
         base = replace(criteria, radius=float(fallback_radius))
         stages.append(base)
@@ -322,12 +334,19 @@ def search(criteria, *, stop=None, progress=None, now=None,
         return primary
 
     combined, stage_info, applied_notes = primary, [], []
+    covered, previous = _exhausted(primary), criteria
     for stage, note in zip(stages, stage_notes):
         if not _short(combined, criteria, stop):
             break
         eng._report(progress, note + '…')
+        previous_min = POPULATION_OPTIONS[previous.population]
+        current_min = POPULATION_OPTIONS[stage.population]
+        upper = (previous_min if covered and float(previous.radius) == float(stage.radius)
+                 and previous_min is not None and current_min is not None
+                 and current_min < previous_min else None)
         try:
-            extra = _search_once(stage, stop=stop, progress=progress, now=now)
+            extra = _search_once(stage, stop=stop, progress=progress, now=now,
+                                 population_upper=upper)
         except Exception as exc:
             combined['error'] = str(exc)
             combined['notes'].append(
@@ -338,6 +357,8 @@ def search(criteria, *, stop=None, progress=None, now=None,
                                paused=extra['paused'], error=extra['error'],
                                stopped=extra['stopped']))
         applied_notes.append(note)
+        covered = _exhausted(extra) and (upper is None or covered)
+        previous = stage
         combined = _merge_results(combined, extra, criteria.want)
     if stage_info:
         combined['fallback'] = dict(

@@ -138,6 +138,44 @@ class HgeToolTests(unittest.TestCase):
         self.assertEqual(result['criteria'].population, '至少 10 亿')
         self.assertEqual([row['name'] for row in result['rows']], ['Rich', 'Billion'])
 
+    def test_population_bands_only_after_complete_uncapped_scan(self):
+        calls = []
+        def once(criteria, **kwargs):
+            calls.append((criteria.population, kwargs.get('population_upper')))
+            return dict(rows=[], scanned=1, total=1, notes=['候选分页已取完'],
+                        fetched_at=NOW.isoformat(), criteria=criteria,
+                        paused=False, error='', stopped=False)
+        with patch.object(tool, '_search_once', side_effect=once):
+            tool.search(tool.Criteria(want=1), now=NOW, fallback_radius=None)
+        self.assertEqual(calls, [('至少 100 亿', None), ('至少 10 亿', 10_000_000_000),
+                                 ('至少 1 亿', 1_000_000_000), ('至少 1000 万', 100_000_000),
+                                 ('至少 100 万', 10_000_000)])
+
+    def test_population_band_disabled_after_incomplete_or_capped_scan(self):
+        for note, total in [('达到翻页上限，检索未完成', 100), ('候选分页已取完', 10000)]:
+            calls = []
+            def once(criteria, **kwargs):
+                calls.append(kwargs.get('population_upper'))
+                return dict(rows=[], scanned=1, total=total, notes=[note],
+                            fetched_at=NOW.isoformat(), criteria=criteria,
+                            paused=False, error='', stopped=False)
+            with self.subTest(note=note, total=total), patch.object(tool, '_search_once', side_effect=once):
+                tool.search(tool.Criteria(want=1), now=NOW, fallback_radius=None)
+                self.assertEqual(calls, [None] * 5)
+
+    def test_population_band_excludes_upper_boundary_locally(self):
+        rows = [system(name='Upper', id64=1, population=1_000_000_000),
+                system(name='Below', id64=2, population=999_999_999),
+                system(name='Lower', id64=3, population=100_000_000)]
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                patch.object(eng, '_http_json', return_value=dict(count=3, results=rows)) as http:
+            result = tool._search_once(tool.Criteria(population='至少 1 亿'), now=NOW,
+                                       population_upper=1_000_000_000)
+        self.assertEqual([row['name'] for row in result['rows']], ['Below', 'Lower'])
+        self.assertEqual(http.call_args.args[1]['filters']['population']['value'],
+                         [100_000_000, 1_000_000_000])
+        self.assertTrue(http.call_args.kwargs['compressed'])
+
     def test_radius_fallback_stops_before_population_relaxation(self):
         rich = system(name='Rich', id64=1, population=20_000_000_000)
         wide = system(name='Wide Rich', id64=2, x=80, population=10_000_000_000)
@@ -268,11 +306,12 @@ class HgeToolTests(unittest.TestCase):
         response = dict(count=3, results=[system('Empire', 'Election', id64=2, name='Wrong'),
                                            system(name='Good'), system(id64=3, name='Duplicate')])
         with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), 0)), \
-                patch.object(eng, '_http_json', side_effect=lambda *a: copy.deepcopy(response)) as http:
+                patch.object(eng, '_http_json', side_effect=lambda *a, **k: copy.deepcopy(response)) as http:
             result = tool.search(tool.Criteria(want=1), now=NOW)
             again = tool.search(tool.Criteria(want=1), now=NOW)
         self.assertEqual([r['name'] for r in result['rows']], ['Good'])
         self.assertEqual(http.call_count, 2)
+        self.assertTrue(http.call_args.kwargs['compressed'])
         self.assertEqual(again['rows'][0]['_hge']['controller'], 'Controller')
         filters = http.call_args.args[1]['filters']
         self.assertIn('population', filters)
