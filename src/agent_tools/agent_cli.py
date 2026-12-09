@@ -9,9 +9,11 @@ from copy import deepcopy
 import dataclasses
 import json
 import math
+import os
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 # The search core lives in src; the agent interface stays in this subfolder.
@@ -19,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from system_filter_fields import COUNT_FIELDS
 import app_metadata
+import bgs_tool
 import colonisation_tool
 import engineer_destinations
 import engineer_shopping
@@ -31,6 +34,7 @@ import outfitting_snapshot
 import powerplay_tool
 import pve_tool
 import rare_goods
+import runtime_paths
 import spansh_filter
 import waypoint_route
 
@@ -229,11 +233,16 @@ def _hge(args):
                 raise ValueError(f'{key}: no option equals {value}; see options group hge_{key}_options')
             raw[key] = match
     kwargs = _criteria_kwargs(hge_tool.Criteria, raw)
+    if 'radius' not in raw:
+        kwargs['radius'] = 100
+    if 'want' not in raw:
+        kwargs['want'] = 5
     criteria = hge_tool.Criteria(**kwargs).validate()
     if 'radius' in raw:
         result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=None)
     else:
-        result = hge_tool.search(criteria, stop=args['stop'])
+        result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=200,
+                                 fallback_from_radius=100)
     results, truncated = _rows(result['rows'], args['return_rows'], args['fields'])
     stopped = bool(result.get('stopped')) or _stopped(args)
     failed = bool(result.get('paused') or result.get('error'))
@@ -348,7 +357,7 @@ def _full_outfitting(args):
 def _waypoint_route(args):
     groups = args.get('groups')
     if not isinstance(groups, list) or not groups:
-        raise ValueError('groups must be a non-empty list of {kind, conditions, name?}')
+        raise ValueError('groups must be a non-empty list of conditions or fixed-system requirements')
     criteria = waypoint_route.Criteria(
         origin=args.get('origin', ''), destination=args.get('destination', ''),
         max_extra_ly=args.get('max_extra_ly', 100),
@@ -361,14 +370,18 @@ def _waypoint_route(args):
     for index in range(count):
         prefix = f'{index + 1}: '
         notes = [note[len(prefix):] for note in result.get('notes', []) if note.startswith(prefix)]
-        complete = _search_complete(notes)
+        group = result.get('groups', groups)[index]
+        complete = (group.get('kind') == 'fixed_system'
+                    and '必经星系已精确核实' in notes) or _search_complete(notes)
         pools_complete = pools_complete and complete
         pools.append(dict(group=index + 1, complete=complete, notes=notes))
     stopped = _stopped(args)
     route_found = result.get('route') is not None
     if pools_complete:
         status = 'ok'
-        reason = ('No feasible route within the detour bound over complete candidate pools.'
+        reason = (('No feasible route within the detour bound over complete candidate pools.'
+                   if criteria.destination.strip() else
+                   'No complete route over the fetched candidate pools.')
                   if not route_found else
                   'Route optimized over fully fetched candidate pools; best within the pools, not a galaxy-wide optimum.')
     else:
@@ -468,6 +481,23 @@ def _midpoint(args):
     return payload, status, coverage, extras
 
 
+def _get_system_bgs(args):
+    result = bgs_tool.lookup(args.get('system'), stop=args['stop'])
+    complete = result.pop('complete')
+    fetched_at = result.pop('fetched_at')
+    system = result['system']
+    warnings = ([f"System name {system['requested']!r} was corrected to {system['name']!r}."]
+                if system['corrected'] else [])
+    coverage = dict(complete=complete, source='Spansh', fetched_at=fetched_at,
+                    corrected=system['corrected'],
+                    faction_count=len(result['factions']) if result['factions'] is not None else None,
+                    reason=('Faction records returned by Spansh; data may be incomplete or stale.'
+                            if complete else 'Faction records are missing or malformed.'))
+    return result, 'ok' if complete else 'partial', coverage, dict(
+        warnings=warnings,
+        notes=['Faction influence and states are a Spansh snapshot, not live BGS or confirmed conflict zones.'])
+
+
 def _resolve_system(args):
     name = str(args.get('name', '')).strip()
     if not name:
@@ -527,6 +557,9 @@ OPERATIONS = {
                      run=_options, network=False),
     'resolve_system': dict(description='Resolve one system name to its canonical name and coordinates (Spansh).',
                            schema=dict(name=dict(type='string', required=True)), run=_resolve_system),
+    'get_system_bgs': dict(description='Get faction influence and states for one system; not live CZ data.',
+                           schema=dict(system=dict(type='string', required=True)),
+                           run=_get_system_bgs),
     'search_systems': dict(description='Filter star systems by field/distance/system-details conditions.',
                            schema=dict(conditions=dict(type='array of condition objects, non-empty', required=True),
                                        want=dict(type='int 1-10000', required=False),
@@ -561,8 +594,8 @@ OPERATIONS = {
     'search_hge': dict(description='HGE candidate systems by controller allegiance/state rules; '
                                   'not a live signal or spawn claim.',
                        schema=dict(reference=dict(type='string', required=True),
-                                   radius=dict(type='number > 0; omitted defaults to 50 and may '
-                                                    'expand to 100; explicit values are strict',
+                                   radius=dict(type='number > 0; omitted defaults to 100 and may '
+                                                     'expand to 200; explicit values are strict',
                                                required=False),
                                    material=dict(type='hge_materials key', required=False),
                                    population=dict(type='option label or numeric bound; default 10B; '
@@ -571,7 +604,7 @@ OPERATIONS = {
                                                    required=False),
                                    freshness=dict(type='option label, or a number equal to one option bound (hours)',
                                                   required=False),
-                                   want=dict(type='int 1-10000', required=False),
+                                   want=dict(type='int 1-10000, default 5', required=False),
                                    max_pages=dict(type='int 1-10000', required=False),
                                    require_manufactured_trader=dict(type='bool', required=False)),
                        run=_hge),
@@ -610,14 +643,16 @@ OPERATIONS = {
                                                want=dict(type='int 1-10000', required=False),
                                                max_pages=dict(type='int 1-1000', required=False)),
                                    run=_full_outfitting),
-    'search_waypoint_route': dict(description='Optimize fewest-stop waypoints between two systems '
-                                            'over queried candidate pools.',
+    'search_waypoint_route': dict(description='Optimize fewest-stop waypoints from an origin, '
+                                            'optionally to a destination, '
+                                             'over queried candidate pools.',
                                   schema=dict(origin=dict(type='string', required=True),
-                                              destination=dict(type='string', required=True),
+                                              destination=dict(type='string; optional', required=False),
                                               groups=dict(type='array of 1-6 {kind: systems|stations, '
-                                                                      'conditions: [...], name?}',
+                                                                      'conditions: [...], name?} or '
+                                                                      '{kind: fixed_system, system: string}',
                                                           required=True),
-                                              max_extra_ly=dict(type='number >= 0 ly, default 100', required=False),
+                                              max_extra_ly=dict(type='number >= 0 ly, default 100; ignored without destination', required=False),
                                               candidates_per_group=dict(type='int 1-30, default 12', required=False),
                                               max_pages=dict(type='int 1-100, default 5', required=False)),
                                   run=_waypoint_route),
@@ -737,6 +772,35 @@ def run_request(request):
     return _clean(response)
 
 
+def log_call(event, operation, response=None):
+    """Append a privacy-limited CLI lifecycle record without affecting stdout."""
+    try:
+        record = dict(timestamp=datetime.now(timezone.utc).isoformat(), event=event,
+                      pid=os.getpid(), operation=operation if operation in OPERATIONS else None)
+        if response is not None:
+            coverage = response.get('coverage') or {}
+            error = response.get('error') or {}
+            record.update(status=response.get('status'), seconds=(response.get('timings') or {}).get('seconds'),
+                          error_code=error.get('code'), exception_type=error.get('exception_type'),
+                          complete=coverage.get('complete'), scanned=coverage.get('scanned'),
+                          returned=coverage.get('returned'), server_count=coverage.get('server_count'))
+        log_dir = os.environ.get('ELITE_FILTER_CLI_LOG_DIR')
+        if log_dir:
+            directory = Path(log_dir).expanduser()
+            directory.mkdir(parents=True, exist_ok=True)
+            path = str(directory / 'agent_cli.log.jsonl')
+        else:
+            path = runtime_paths.data_file('agent_cli.log.jsonl')
+        line = (json.dumps(record, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f'CLI log unavailable: {type(exc).__name__}', file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--input', help='UTF-8 JSON request file; default stdin')
@@ -755,10 +819,14 @@ def main(argv=None):
     try:
         request = json.loads(text)
     except ValueError as exc:
+        log_call('start', None)
         response = _error_response(None, None, 'invalid_request',
                                    f'Request is not valid JSON: {exc}', time.monotonic())
     else:
+        operation = request.get('operation') if isinstance(request, dict) else None
+        log_call('start', operation if isinstance(operation, str) else None)
         response = run_request(request)
+    log_call('finish', response.get('operation'), response)
     try:
         text = json.dumps(response, ensure_ascii=False, allow_nan=False)
     except ValueError:

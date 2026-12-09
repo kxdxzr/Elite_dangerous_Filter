@@ -16,6 +16,8 @@ COORDINATES = 'full_outfitting_coordinates_v1.json'
 SCHEMA = 2
 DISCOVERY_REFERENCE = 'Sol'
 DISCOVERY_RADIUS = 20000
+EXTRA_SYSTEM = 'Colonia'
+EXTRA_STATION = 'Jaques Station'
 LOCK = threading.RLock()
 MAX_BYTES = 128 * 1024 * 1024
 
@@ -54,6 +56,29 @@ def position(values):
 
 def row_position(row):
     return position([row.get('system_' + axis) for axis in ('x', 'y', 'z')])
+
+
+def fetch_extra_station(stop=None, progress=None):
+    """Fetch the named remote station, without searching the surrounding region."""
+    if progress:
+        progress('正在单独获取 Colonia / Jaques Station 库存…')
+    response = tool.request_json('https://spansh.co.uk/api/stations/search', dict(
+        filters={'system_name': {'value': EXTRA_SYSTEM}, 'name': {'value': EXTRA_STATION}},
+        reference_system=DISCOVERY_REFERENCE, size=10, page=0), stop=stop, progress=progress)
+    if not isinstance(response, dict) or not isinstance(response.get('results'), list):
+        raise ValueError('Jaques Station 查询结果无效，原快照未替换')
+    matches = [row for row in response['results'] if isinstance(row, dict)
+               and str(row.get('system_name', '')).strip().casefold() == EXTRA_SYSTEM.casefold()
+               and str(row.get('name', '')).strip().casefold() == EXTRA_STATION.casefold()
+               and not tool.excluded_station(row)]
+    if len(matches) != 1 or row_position(matches[0]) is None:
+        raise ValueError('无法唯一确认 Jaques Station 或其坐标，原快照未替换')
+    row = matches[0]
+    distance = row.get('distance')
+    if (not isinstance(distance, (int, float)) or isinstance(distance, bool)
+            or not math.isfinite(distance) or distance < 0):
+        raise ValueError('Jaques Station 缺少有效的 Sol 距离，原快照未替换')
+    return row
 
 
 def distance_context(snapshot, criteria, stop=None, progress=None):
@@ -179,9 +204,16 @@ def search(criteria, want=50, max_pages=25, stop=None, progress=None, refresh=Fa
                                   progress=progress, catalog=catalog)
             if not fetched.get('complete'):
                 raise ValueError('库存快照未完整更新（停止、网络失败或页数不足），原快照未替换；请手动更新数据')
+            extra = fetch_extra_station(stop=stop, progress=progress)
+            rows = [row for row in fetched['rows']
+                    if not (str(row.get('system_name', '')).strip().casefold() == EXTRA_SYSTEM.casefold()
+                            and str(row.get('name', '')).strip().casefold() == EXTRA_STATION.casefold())]
+            rows.append(extra)
             snapshot = dict(schema=SCHEMA, complete=True, created_at=datetime.now(timezone.utc).isoformat(),
-                            scope=vars(base).copy(), catalog=catalog, rows=fetched['rows'],
-                            scanned=fetched['scanned'], notes=fetched['notes'], max_pages=max_pages)
+                            scope=vars(base).copy(), catalog=catalog, rows=rows,
+                            scanned=fetched['scanned'], notes=[*fetched['notes'],
+                                '额外单站收录 Colonia / Jaques Station；库存仍按条件逐项核验。'],
+                            max_pages=max_pages)
             content = json.dumps(snapshot, ensure_ascii=False, allow_nan=False).encode('utf-8')
             if len(content) > MAX_BYTES:
                 raise ValueError('库存快照过大，原快照未替换')

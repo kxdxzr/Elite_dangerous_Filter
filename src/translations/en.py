@@ -40,13 +40,23 @@ CATALOG = {
     '刷新动态资料并查询': 'Refresh dynamic details and search',
     '多目标途经规划': 'Multi-objective waypoint planner',
     '最大额外路程 ly': 'Maximum detour ly',
+    '最大额外路程 ly（有终点时）': 'Maximum detour ly (with destination)',
+    '终点星系（可选）': 'Destination system (optional)',
+    '终点留空时不限制总路程；最大额外路程仅在填写终点时生效。':
+        'Without a destination the total distance is unrestricted; the detour limit applies only with a destination.',
     '每组候选数': 'Candidates per requirement',
     '每组最多页数': 'Pages per requirement',
     '优先最少额外停靠，其次最短直线路程；仅在已查询候选中优化，不是逐跳导航，不检查燃料或许可。站点按实际站点计数，同星系不同站分别计数。':
         'Minimize extra stops first, then geometric distance. Optimizes only queried candidates; not jump navigation, fuel or permit checking. Different stations in the same system count separately.',
     '在主界面编辑条件，再添加为独立要求组。组内全部满足；最多六组。修改主界面不会改变已添加的组。':
         'Edit conditions in the main window, then add an independent requirement. All conditions within each group must match; up to six groups. Later edits do not change captured groups.',
+    '添加主界面条件或必经星系作为独立要求组；全部要求组均须满足，最多六组。':
+        'Add main-window conditions or mandatory systems as independent requirements; all groups must be satisfied, up to six.',
     '要求组': 'Requirement',
+    '必经星系': 'Mandatory system',
+    '添加必经星系': 'Add mandatory system',
+    '请填写必经星系名称': 'Enter a mandatory system name',
+    '必经星系已精确核实': 'Mandatory system identity verified',
     '目标类型': 'Target type',
     '从主界面添加要求组': 'Add main-window conditions',
     '删除选中要求组': 'Remove selected requirements',
@@ -58,6 +68,8 @@ CATALOG = {
         'Optimal only within this candidate pool; search limits may omit better routes.',
     '本次候选中没有满足绕路上限的完整路线；不代表游戏中不存在。':
         'No complete route within the detour limit in this pool; this does not prove none exists in game.',
+    '本次候选中没有完整路线；不代表游戏中不存在。':
+        'No complete route in this pool; this does not prove none exists in game.',
     '缺少候选的要求组': 'Requirements without candidates',
     '额外停靠': 'Extra stops',
     '总路程 ly': 'Total distance ly',

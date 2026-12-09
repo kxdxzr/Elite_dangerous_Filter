@@ -121,6 +121,98 @@ class WaypointRouteTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             tool.solve((0, 0, 0), (10, 0, 0), [[station('X', 5)]], 0, stop=stop)
 
+    def test_fixed_systems_all_required_and_can_share_station_stop(self):
+        groups = [dict(kind='fixed_system', system=' X '),
+                  dict(kind='fixed_system', system='Y'),
+                  dict(kind='stations', conditions=[dict(field='name', op='=', text='Port')])]
+        def resolve(name):
+            return {'A': ('A', (0, 0, 0), False), 'B': ('B', (10, 0, 0), False),
+                    'X': ('X', (2, 0, 0), False), 'Y': ('Y', (8, 0, 0), False)}[name]
+        port = station('Port', 2, system='X')['row']
+        with patch.object(tool.eng, 'resolve_ref', side_effect=resolve), \
+                patch.object(tool.eng, 'search', return_value=([port], 1, 1)) as search:
+            result = tool.search(tool.Criteria('A', 'B', max_extra_ly=0), groups)
+        self.assertEqual(result['stops'], 2)
+        self.assertEqual([item['system'] for item in result['route']], ['X', 'Y'])
+        self.assertEqual(result['route'][0]['requirements'], [0, 2])
+        self.assertEqual(result['route'][1]['requirements'], [1])
+        self.assertEqual(search.call_count, 1)
+        self.assertEqual(result['groups'][0]['system'], 'X')
+        self.assertEqual(groups[0]['system'], ' X ')
+
+    def test_fixed_system_endpoints_and_detour_limit(self):
+        groups = [dict(kind='fixed_system', system='A'),
+                  dict(kind='fixed_system', system='Far')]
+        def resolve(name):
+            return {'A': ('A', (0, 0, 0), False), 'B': ('B', (10, 0, 0), False),
+                    'Far': ('Far', (5, 20, 0), False)}[name]
+        with patch.object(tool.eng, 'resolve_ref', side_effect=resolve):
+            result = tool.search(tool.Criteria('A', 'B', max_extra_ly=0), groups)
+        self.assertIsNone(result['route'])
+        self.assertEqual(result['missing'], [])
+        with patch.object(tool.eng, 'resolve_ref', side_effect=resolve):
+            result = tool.search(tool.Criteria('A', 'B', max_extra_ly=100), groups)
+        self.assertEqual(result['endpoint_requirements'], [0])
+        self.assertEqual([item['system'] for item in result['route']], ['Far'])
+
+    def test_fixed_system_must_be_named_and_exactly_resolved(self):
+        for value in ('', '  ', None, 123):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                tool.validate_groups([dict(kind='fixed_system', system=value)])
+        with patch.object(tool.eng, 'resolve_ref', side_effect=[
+                ('A', (0, 0, 0), False), ('B', (10, 0, 0), False),
+                ('Corrected', (5, 0, 0), True)]):
+            with self.assertRaisesRegex(ValueError, '无法精确确认'):
+                tool.search(tool.Criteria('A', 'B'), [dict(kind='fixed_system', system='Typo')])
+
+    def test_open_route_minimizes_stops_then_distance_without_returning(self):
+        result = tool.solve((0, 0, 0), None,
+                            [[station('Far', 10)], [station('Near', 2)]], 0,
+                            endpoint_names=('A',))
+        self.assertEqual([item['name'] for item in result['route']], ['Near', 'Far'])
+        self.assertEqual(result['stops'], 2)
+        self.assertEqual(result['total_ly'], 10)
+        self.assertIsNone(result['direct_ly'])
+        self.assertIsNone(result['extra_ly'])
+        self.assertIsNone(result['final_leg_ly'])
+
+    def test_open_route_has_no_detour_bound_and_resolves_only_origin(self):
+        groups = [dict(kind='fixed_system', system='X'),
+                  dict(kind='stations', conditions=[dict(field='name', op='=', text='Port')])]
+        def resolve(name):
+            return {'A': ('A', (0, 0, 0), False), 'X': ('X', (200, 0, 0), False)}[name]
+        port = station('Port', 500)['row']
+        def search(kind, conditions, **kwargs):
+            self.assertIsNone(kwargs['route_bound'])
+            self.assertEqual(conditions[-1], dict(type='distance', ref_system='A',
+                                                  min_ly=None, max_ly=None, mode='inside'))
+            self.assertTrue(kwargs['row_filter'](port))
+            return [port], 1, 1
+        with patch.object(tool.eng, 'resolve_ref', side_effect=resolve) as lookup, \
+                patch.object(tool.eng, 'search', side_effect=search):
+            result = tool.search(tool.Criteria('A', max_extra_ly=0), groups)
+        self.assertEqual([call.args[0] for call in lookup.call_args_list], ['A', 'X'])
+        self.assertEqual(result['destination'], '')
+        self.assertEqual(result['total_ly'], 500)
+        self.assertEqual([item['system'] for item in result['route']], ['X', 'Port'])
+
+    def test_open_route_only_origin_is_an_endpoint(self):
+        result = tool.solve((0, 0, 0), None, [[system('Different', 0)]], 0,
+                            endpoint_names=('A',))
+        self.assertEqual(result['stops'], 1)
+        self.assertEqual(result['endpoint_requirements'], [])
+
+    def test_open_route_real_engine_does_not_push_distance_limit(self):
+        groups = [dict(kind='systems', conditions=[dict(field='name', op='=', text='X')])]
+        row = dict(id64=1, name='X', x=500, y=0, z=0)
+        with patch.object(tool.eng, 'resolve_ref', return_value=('A', (0, 0, 0), False)), \
+                patch.object(tool.eng, '_http_json', return_value=dict(count=1, results=[row])) as http:
+            result = tool.search(tool.Criteria('A', max_extra_ly=0), groups)
+        self.assertEqual(result['total_ly'], 500)
+        payload = http.call_args.args[1]
+        self.assertEqual(payload['reference_system'], 'A')
+        self.assertNotIn('distance', payload['filters'])
+
     def test_search_bounds_filters_candidates_before_limits_and_preserves_snapshot(self):
         groups = [dict(kind='stations', conditions=[dict(field='name', op='=', text='Port')])]
         observed = []

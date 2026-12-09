@@ -36,8 +36,8 @@ def open_window(app):
     variables['groups'].set(json.dumps(groups, ensure_ascii=False))
     form = ttk.Frame(win, padding=8)
     form.pack(fill='x')
-    for index, (key, title) in enumerate((('origin', '起点星系'), ('destination', '终点星系'),
-            ('max_extra_ly', '最大额外路程 ly'), ('candidates_per_group', '每组候选数'),
+    for index, (key, title) in enumerate((('origin', '起点星系'), ('destination', '终点星系（可选）'),
+            ('max_extra_ly', '最大额外路程 ly（有终点时）'), ('candidates_per_group', '每组候选数'),
             ('max_pages', '每组最多页数'))):
         row, column = index // 3, index % 3 * 2
         from journal_gui import system_label
@@ -49,11 +49,19 @@ def open_window(app):
         else:
             box = ttk.Entry(form, textvariable=variables[key], width=12)
         box.grid(row=row, column=column + 1, sticky='ew', padx=4)
+        if key == 'max_extra_ly':
+            detour_box = box
         form.columnconfigure(column + 1, weight=1)
+    def update_detour_state(*_args):
+        detour_box.configure(state='normal' if variables['destination'].get().strip() else 'disabled')
+    variables['destination'].trace_add('write', update_detour_state)
+    update_detour_state()
     warning = ttk.Label(win, text=WARNING, wraplength=1100)
     warning.pack(fill='x', padx=12, pady=4)
     warning.bind('<Configure>', lambda e: warning.configure(wraplength=max(300, e.width)))
-    ttk.Label(win, text='在主界面编辑条件，再添加为独立要求组。组内全部满足；最多六组。修改主界面不会改变已添加的组。',
+    ttk.Label(win, text='终点留空时不限制总路程；最大额外路程仅在填写终点时生效。',
+              wraplength=1100).pack(fill='x', padx=12)
+    ttk.Label(win, text='添加主界面条件或必经星系作为独立要求组；全部要求组均须满足，最多六组。',
               wraplength=1100).pack(fill='x', padx=12, pady=4)
     group_tree = ttk.Treeview(win, columns=('number', 'kind', 'conditions'), show='headings', height=6)
     for key, label, width in (('number', '要求组', 80), ('kind', '目标类型', 100), ('conditions', '条件', 850)):
@@ -74,9 +82,10 @@ def open_window(app):
     def render_groups():
         group_tree.delete(*group_tree.get_children())
         for index, group in enumerate(groups):
+            fixed = group['kind'] == 'fixed_system'
             group_tree.insert('', 'end', iid=str(index), values=(index + 1,
-                tr('空间站' if group['kind'] == 'stations' else '星系'),
-                json.dumps(group['conditions'], ensure_ascii=False)))
+                tr('必经星系' if fixed else '空间站' if group['kind'] == 'stations' else '星系'),
+                group['system'] if fixed else json.dumps(group['conditions'], ensure_ascii=False)))
 
     def capture():
         if state['busy']:
@@ -107,10 +116,34 @@ def open_window(app):
         persist()
         render_groups()
 
+    fixed_system = tk.StringVar(win)
+
+    def add_fixed_system():
+        if state['busy']:
+            return
+        try:
+            if len(groups) >= 6:
+                raise ValueError(tr('请添加 1~6 个要求组'))
+            draft = dict(kind='fixed_system', system=fixed_system.get(), name=str(len(groups) + 1))
+            groups.extend(tool.validate_groups([draft]))
+            fixed_system.set('')
+            state['result'] = None
+            tree.delete(*tree.get_children())
+            status.set(tr('就绪'))
+            persist()
+            render_groups()
+        except (ValueError, TypeError, KeyError) as exc:
+            messagebox.showerror('参数错误', str(exc), parent=win)
+
     group_actions = ttk.Frame(win, padding=8)
     group_actions.pack(fill='x')
     ttk.Button(group_actions, text='从主界面添加要求组', command=capture).pack(side='left', padx=4)
     ttk.Button(group_actions, text='删除选中要求组', command=remove).pack(side='left', padx=4)
+    ttk.Label(group_actions, text='必经星系').pack(side='left', padx=4)
+    fixed_box = ttk.Combobox(group_actions, textvariable=fixed_system, width=22)
+    fixed_box.pack(side='left', padx=4)
+    attach_system_suggest(fixed_box, fixed_system)
+    ttk.Button(group_actions, text='添加必经星系', command=add_fixed_system).pack(side='left', padx=4)
     ttk.Label(win, textvariable=status, wraplength=1100).pack(fill='x', padx=12)
     bar = ttk.Progressbar(win, mode='indeterminate')
     bar.pack(fill='x', padx=12, pady=4)
@@ -142,19 +175,24 @@ def open_window(app):
         text = tr('仅对本次候选集优化；候选截断可能遗漏更好的路线。') + '\n'
         text += tr('每组候选数') + ': ' + counts + ' · ' + result['fetched_at']
         if result['route'] is None:
-            text += '\n' + tr('本次候选中没有满足绕路上限的完整路线；不代表游戏中不存在。')
+            text += '\n' + tr('本次候选中没有满足绕路上限的完整路线；不代表游戏中不存在。'
+                              if result['destination'] else
+                              '本次候选中没有完整路线；不代表游戏中不存在。')
             if result['missing']:
                 text += '\n' + tr('缺少候选的要求组') + ': ' + ', '.join(str(i + 1) for i in result['missing'])
         else:
-            text += f"\n{tr('额外停靠')}: {result['stops']} · {tr('总路程 ly')}: {result['total_ly']:.2f} · {tr('额外路程 ly')}: {result['extra_ly']:.2f}"
+            text += f"\n{tr('额外停靠')}: {result['stops']} · {tr('总路程 ly')}: {result['total_ly']:.2f}"
+            if result['destination']:
+                text += f" · {tr('额外路程 ly')}: {result['extra_ly']:.2f}"
             tree.insert('', 'end', iid='origin', values=(0, result['origin'], tr('起点'), '', '0', ''))
             for index, item in enumerate(result['route']):
                 tree.insert('', 'end', iid=str(index), values=(index + 1, item['system'],
                     item['name'] if item['kind'] == 'stations' else tr('途经星系'),
                     ', '.join(str(i + 1) for i in item['requirements']), f"{item['leg_ly']:.2f}",
                     item['row'].get('updated_at', tr('情况未知'))))
-            tree.insert('', 'end', iid='destination', values=(len(result['route']) + 1,
-                result['destination'], tr('终点'), '', f"{result['final_leg_ly']:.2f}", ''))
+            if result['destination']:
+                tree.insert('', 'end', iid='destination', values=(len(result['route']) + 1,
+                    result['destination'], tr('终点'), '', f"{result['final_leg_ly']:.2f}", ''))
             if result['endpoint_requirements']:
                 text += '\n' + tr('起终点已满足的星系要求组') + ': ' + ', '.join(str(i + 1) for i in result['endpoint_requirements'])
         status.set(text + '\n' + '\n'.join(result['notes']))
@@ -163,8 +201,9 @@ def open_window(app):
         if state['busy']:
             return
         try:
-            criteria = tool.Criteria(origin=variables['origin'].get(), destination=variables['destination'].get(),
-                max_extra_ly=float(variables['max_extra_ly'].get()),
+            destination = variables['destination'].get().strip()
+            criteria = tool.Criteria(origin=variables['origin'].get(), destination=destination,
+                max_extra_ly=float(variables['max_extra_ly'].get()) if destination else 0,
                 candidates_per_group=int(variables['candidates_per_group'].get()),
                 max_pages=int(variables['max_pages'].get())).validate()
             selected = tool.validate_groups(groups)
@@ -255,7 +294,8 @@ def open_window(app):
     win.bind('<Destroy>', destroyed, add='+')
     app.localizer.register(render_result)
     win.route_controls = dict(variables=variables, groups=groups, group_tree=group_tree,
-        tree=tree, state=state, capture=capture, remove=remove, run=run, stop=stop)
+        tree=tree, state=state, capture=capture, remove=remove, run=run, stop=stop,
+        fixed_system=fixed_system, add_fixed_system=add_fixed_system)
     render_groups()
     poll()
     return win

@@ -45,7 +45,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(response['interface_version'], '1')
         self.assertEqual(response['application_version'], agent_cli.app_metadata.PROJECT_VERSION)
         names = [item['name'] for item in response['operations']]
-        self.assertEqual(len(names), 15)
+        self.assertEqual(len(names), 16)
         self.assertEqual(names, sorted(names))
         self.assertIn('read_current_system', names)
         offline = {item['name'] for item in response['operations'] if not item['network']}
@@ -276,34 +276,37 @@ class ToolAdapterTests(unittest.TestCase):
     def test_hge_defaults_and_reports_fallback_ladder(self):
         requested = {}
         result = dict(rows=[], total=0, scanned=0,
-                      notes=['50 ly 内结果不足，已扩大到 100 ly',
-                             '100 ly 内人口至少 1000 万的结果不足，已回退到至少 100 万',
+                      notes=['100 ly 内结果不足，已扩大到 200 ly',
+                             '200 ly 内人口至少 1000 万的结果不足，已回退到至少 100 万',
                              '候选分页已取完'],
                       fetched_at='2026-11-10T00:00:00Z', paused=False, error='', stopped=False,
                       criteria=agent_cli.hge_tool.Criteria(
-                          radius=100.0, population='至少 100 万'),
+                          radius=200.0, population='至少 100 万'),
                       fallback=dict(requested_population='至少 100 亿',
                                     applied_population='至少 100 万',
-                                    requested_radius=50, applied_radius=100.0,
+                                     requested_radius=100, applied_radius=200.0,
                                     requested_want=100, primary_hits=0, primary_scanned=0,
-                                    stages=[dict(radius=100.0, population='至少 100 亿'),
-                                            dict(radius=100.0, population='至少 10 亿'),
-                                            dict(radius=100.0, population='至少 1 亿'),
-                                            dict(radius=100.0, population='至少 1000 万'),
-                                            dict(radius=100.0, population='至少 100 万')]))
+                                     stages=[dict(radius=200.0, population='至少 100 亿'),
+                                             dict(radius=200.0, population='至少 10 亿'),
+                                             dict(radius=200.0, population='至少 1 亿'),
+                                             dict(radius=200.0, population='至少 1000 万'),
+                                             dict(radius=200.0, population='至少 100 万')]))
         with patch('agent_cli.hge_tool.search',
-                   lambda criteria, stop=None: requested.update(criteria=criteria) or result):
+                   lambda criteria, **kwargs: requested.update(criteria=criteria, **kwargs) or result):
             response = run('search_hge', dict(reference='Sol'))
         self.assertEqual(response['status'], 'ok')
-        self.assertEqual(requested['criteria'].radius, 50)
+        self.assertEqual(requested['criteria'].radius, 100)
+        self.assertEqual(requested['criteria'].want, 5)
+        self.assertEqual(requested['fallback_radius'], 200)
+        self.assertEqual(requested['fallback_from_radius'], 100)
         self.assertEqual(requested['criteria'].population, '至少 100 亿')
-        self.assertEqual(response['criteria']['radius'], 100.0)
+        self.assertEqual(response['criteria']['radius'], 200.0)
         self.assertEqual(response['criteria']['population'], '至少 100 万')
-        self.assertEqual(response['fallback']['requested_radius'], 50)
-        self.assertEqual(response['fallback']['applied_radius'], 100.0)
+        self.assertEqual(response['fallback']['requested_radius'], 100)
+        self.assertEqual(response['fallback']['applied_radius'], 200.0)
         self.assertEqual(response['fallback']['requested_population'], '至少 100 亿')
 
-    def test_hge_explicit_50_is_strict_but_omitted_radius_can_expand(self):
+    def test_hge_explicit_100_is_strict_but_omitted_radius_can_expand(self):
         calls = []
         def once(criteria, **kwargs):
             calls.append((criteria.radius, criteria.population))
@@ -311,17 +314,19 @@ class ToolAdapterTests(unittest.TestCase):
                         fetched_at='2026-11-10T00:00:00Z', criteria=criteria,
                         paused=False, error='', stopped=False)
         with patch.object(agent_cli.hge_tool, '_search_once', side_effect=once):
-            explicit = run('search_hge', {'reference': 'Sol', 'radius': 50, 'want': 1})
+            explicit = run('search_hge', {'reference': 'Sol', 'radius': 100, 'want': 1})
             explicit_calls = list(calls)
             calls.clear()
             default = run('search_hge', {'reference': 'Sol', 'want': 1})
             default_calls = list(calls)
-        self.assertEqual(explicit['criteria']['radius'], 50)
-        self.assertTrue(all(radius == 50 for radius, _ in explicit_calls))
+        self.assertEqual(explicit['criteria']['radius'], 100)
+        self.assertTrue(all(radius == 100 for radius, _ in explicit_calls))
         self.assertEqual([population for _, population in explicit_calls],
                          ['至少 100 亿', '至少 10 亿', '至少 1 亿', '至少 1000 万', '至少 100 万'])
-        self.assertEqual(default_calls[:2], [(50, '至少 100 亿'), (100, '至少 100 亿')])
-        self.assertEqual(default['criteria']['radius'], 100)
+        self.assertEqual(default_calls, [(100, '至少 100 亿'), (200, '至少 100 亿'),
+                                         (200, '至少 10 亿'), (200, '至少 1 亿'),
+                                         (200, '至少 1000 万'), (200, '至少 100 万')])
+        self.assertEqual(default['criteria']['radius'], 200)
 
     def test_hge_rejects_unmatched_numeric_option(self):
         with patch('agent_cli.hge_tool.POPULATION_OPTIONS', {'不限': None}), \
@@ -439,6 +444,32 @@ class ToolAdapterTests(unittest.TestCase):
     def test_waypoint_route_requires_groups(self):
         response = run('search_waypoint_route', dict(origin='Sol', destination='Deciat'))
         self.assertEqual(response['error']['code'], 'invalid_request')
+
+    def test_waypoint_route_fixed_systems_are_complete_without_pagination(self):
+        coords = {'A': (0, 0, 0), 'B': (10, 0, 0), 'X': (2, 0, 0), 'Y': (8, 0, 0)}
+        with patch.object(agent_cli.waypoint_route.eng, 'resolve_ref',
+                          side_effect=lambda name: (name, coords[name], False)):
+            response = run('search_waypoint_route', dict(
+                origin='A', destination='B', max_extra_ly=0,
+                groups=[dict(kind='fixed_system', system='X'),
+                        dict(kind='fixed_system', system='Y')]))
+        self.assertEqual(response['status'], 'ok')
+        self.assertTrue(response['coverage']['complete'])
+        self.assertEqual([row['system'] for row in response['route']], ['X', 'Y'])
+        self.assertTrue(all(p['complete'] for p in response['coverage']['pools']))
+        self.assertIn('必经星系已精确核实', response['coverage']['pools'][0]['notes'])
+
+    def test_waypoint_route_destination_optional(self):
+        coords = {'A': (0, 0, 0), 'X': (25, 0, 0)}
+        with patch.object(agent_cli.waypoint_route.eng, 'resolve_ref',
+                          side_effect=lambda name: (name, coords[name], False)):
+            response = run('search_waypoint_route', dict(
+                origin='A', max_extra_ly=0, groups=[dict(kind='fixed_system', system='X')]))
+        self.assertEqual(response['status'], 'ok')
+        self.assertEqual(response['destination'], '')
+        self.assertEqual(response['total_ly'], 25)
+        self.assertIsNone(response['direct_ly'])
+        self.assertIsNone(response['final_leg_ly'])
 
     def test_colonisation_reports_unknown_records(self):
         info = dict(scanned=9, total=1000, complete=True, unknown=2,

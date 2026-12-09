@@ -17,6 +17,7 @@ def main(operation, argv=None):
         sys.stdout.reconfigure(encoding='utf-8')
     except (AttributeError, OSError):
         pass
+    agent_cli.log_call('start', operation)
     try:
         if args.describe:
             request = {'operation': 'describe', 'arguments': {'operation': operation}}
@@ -40,6 +41,7 @@ def main(operation, argv=None):
         response = agent_cli.run_request(request)
     except (ValueError, OSError) as exc:
         response = agent_cli._error_response(None, operation, 'invalid_request', str(exc), time.monotonic())
+    agent_cli.log_call('finish', operation, response)
     print(json.dumps(agent_cli._clean(response), ensure_ascii=False, allow_nan=False,
                      indent=2 if args.pretty else None))
     if response['status'] == 'error':

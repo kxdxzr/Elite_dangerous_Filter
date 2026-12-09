@@ -97,3 +97,38 @@ class WaypointRouteGuiTests(unittest.TestCase):
             controls['capture']()
         error.assert_called_once()
         self.assertEqual(controls['groups'], [])
+
+    def test_add_mandatory_systems_and_restore_session(self):
+        win = self.app.waypoint_route_window()
+        controls = win.route_controls
+        for name in ('Sol', 'Achenar'):
+            controls['fixed_system'].set(name)
+            controls['add_fixed_system']()
+        self.assertEqual([group['system'] for group in controls['groups']], ['Sol', 'Achenar'])
+        self.assertEqual(controls['group_tree'].set('0', 'kind'), '必经星系')
+        saved = self.app._state_dict()['tools']['waypoint_route']
+        win.destroy()
+        self.app._tool_states['waypoint_route'] = saved
+        restored = self.app.waypoint_route_window()
+        self.assertEqual([g['system'] for g in restored.route_controls['groups']], ['Sol', 'Achenar'])
+
+    def test_destination_optional_hides_final_leg_and_ignores_detour_input(self):
+        win = self.app.waypoint_route_window()
+        controls = win.route_controls
+        self.capture_group(controls)
+        controls['variables']['destination'].set('')
+        controls['variables']['max_extra_ly'].set('not used')
+        pools = [[station('Port', 5)]]
+        result = tool.solve((0, 0, 0), None, pools, 0, endpoint_names=('Sol',))
+        result.update(origin='Sol', destination='', pools=pools, groups=controls['groups'],
+                      fetched_at='2026-11-02T00:00:00Z', notes=[])
+        with patch.object(tool, 'search', return_value=result) as search:
+            controls['run']()
+            deadline = time.monotonic() + 4
+            while controls['state']['busy'] and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+        self.assertFalse(controls['state']['busy'])
+        self.assertEqual(search.call_args.args[0].destination, '')
+        self.assertFalse(controls['tree'].exists('destination'))
+        self.assertEqual(controls['tree'].set('0', 'station'), 'Port')
