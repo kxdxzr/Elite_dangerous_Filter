@@ -35,6 +35,7 @@ class SearchTests(unittest.TestCase):
         with patch.object(engine, "_http_json", return_value=response) as http:
             rows, _, _ = engine.search("stations", conditions)
         self.assertEqual([r["id"] for r in rows], [2])
+        self.assertTrue(http.call_args.kwargs["compressed"])
         values = http.call_args.args[1]["filters"]["services"][0]["name"]["value"]
         self.assertEqual(values, ["Market", "Shipyard"])
 
@@ -79,7 +80,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(engine.search("stations", [], stop=stop), ([], 0, 0))
             http.assert_not_called()
         stop.clear()
-        def response(*args):
+        def response(*args, **kwargs):
             stop.set()
             return {"count": 1, "results": [{"id": 1}]}
         notes = []

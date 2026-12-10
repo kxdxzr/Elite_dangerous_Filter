@@ -71,6 +71,7 @@ class CacheTests(unittest.TestCase):
             self.assertNotIn('not exact', result)
             self.assertEqual(pve.controller_systems('Skyline Monopoly'), result)
             self.assertEqual([call.args[1]['page'] for call in http.call_args_list], [0, 1])
+            self.assertTrue(all(call.kwargs.get('compressed') is True for call in http.call_args_list))
 
     def test_repeated_controller_pages_fail_and_are_not_cached(self):
         rows = [dict(name=f'System {i}', controlling_minor_faction='Faction') for i in range(500)]

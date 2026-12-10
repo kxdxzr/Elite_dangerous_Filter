@@ -7,13 +7,14 @@ import sys
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src', 'agent_tools'))
 import agent_cli
+import agent_tool
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src')
 
@@ -375,16 +376,34 @@ class ToolAdapterTests(unittest.TestCase):
                    lambda reference, radius, **options:
                    captured.update(reference=reference, radius=radius, options=options) or criteria), \
                 patch('agent_cli.outfitting_snapshot.search',
-                      lambda criteria, want, max_pages, stop=None, refresh=False:
-                      captured.update(refresh=refresh) or result):
+                      lambda criteria, want, max_pages, stop=None, refresh=False, progress=None:
+                      captured.update(refresh=refresh, progress=progress) or result):
             response = run('search_full_outfitting',
                            dict(reference='Sol', radius=100, require_discount=True))
         self.assertEqual(response['status'], 'ok')
         self.assertEqual(captured['reference'], 'Sol')
         self.assertEqual(captured['options'], dict(require_discount=True))
         self.assertFalse(captured['refresh'])
+        self.assertIsNone(captured['progress'])
         self.assertIn('not live stock', response['coverage']['reason'])
         self.assertIn('refresh=true', response['warnings'][0])
+
+    def test_full_outfitting_progress_callback_reaches_snapshot_search(self):
+        criteria = SimpleNamespace(reference='Sol', radius=100.0)
+        result = dict(rows=[], notes=[], scanned=0, total=0, rejected=0, uncertain=0,
+                      incomplete=0, condition_failures=0, stopped=False, complete=True,
+                      errors=[], criteria=dict(reference='Sol', radius=100.0))
+        captured = {}
+        callback = lambda message, details=None: None
+        with patch('agent_cli.full_outfitting.build_criteria', lambda *a, **kw: criteria), \
+                patch('agent_cli.outfitting_snapshot.search',
+                      lambda criteria, want, max_pages, stop=None, refresh=False, progress=None:
+                      captured.update(progress=progress) or result):
+            response = agent_cli.run_request(
+                request('search_full_outfitting', dict(reference='Sol', radius=100)),
+                progress=callback)
+        self.assertEqual(response['status'], 'ok')
+        self.assertIs(captured['progress'], callback)
 
     def test_full_outfitting_rejects_non_boolean_options(self):
         response = run('search_full_outfitting',
@@ -559,6 +578,25 @@ class ProcessTests(unittest.TestCase):
         with redirect_stdout(buffer):
             code = agent_cli.main(argv)
         return code, buffer.getvalue()
+
+    def test_agent_tool_progress_flag_keeps_json_on_stdout(self):
+        stdout, stderr = StringIO(), StringIO()
+
+        def fake_request(_request, progress=None):
+            self.assertTrue(callable(progress))
+            progress('正在请求第1页 (每页100条)', dict(phase='fetch', page=0, pages=5,
+                       scanned=0, total=500, hits=0, stage='全部配件商店'))
+            return dict(operation='search_full_outfitting', status='ok')
+
+        with patch('sys.stdin', StringIO('{}')), \
+                patch.object(agent_cli, 'run_request', side_effect=fake_request), \
+                patch.object(agent_cli, 'log_call', lambda *a, **kw: None), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = agent_tool.main('search_full_outfitting', ['--progress'])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout.getvalue())['status'], 'ok')
+        self.assertIn('[进度]', stderr.getvalue())
+        self.assertIn('已扫描 0/500', stderr.getvalue())
 
     def test_main_single_json_envelope_and_exit_zero(self):
         path = self.write('request.json', json.dumps(request('capabilities')))

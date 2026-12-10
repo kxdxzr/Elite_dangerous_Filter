@@ -238,11 +238,23 @@ def _hge(args):
     if 'want' not in raw:
         kwargs['want'] = 5
     criteria = hge_tool.Criteria(**kwargs).validate()
+    def trace(event, **details):
+        log_call('hge_' + event, 'search_hge', details=details)
+
+    def progress(_message, details=None):
+        details = details or {}
+        phase = details.get('phase')
+        if phase in ('resolve', 'fetch', 'page'):
+            log_call('hge_progress', 'search_hge', details={
+                key: details.get(key) for key in ('phase', 'page', 'pages', 'scanned', 'hits', 'total')
+                if key in details})
+
     if 'radius' in raw:
-        result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=None)
+        result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=None,
+                                 trace=trace, progress=progress)
     else:
         result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=200,
-                                 fallback_from_radius=100)
+                                 fallback_from_radius=100, trace=trace, progress=progress)
     results, truncated = _rows(result['rows'], args['return_rows'], args['fields'])
     stopped = bool(result.get('stopped')) or _stopped(args)
     failed = bool(result.get('paused') or result.get('error'))
@@ -330,7 +342,8 @@ def _full_outfitting(args):
     want = _limit(args, 'want', 50, 1, 10000)
     max_pages = _limit(args, 'max_pages', 25, 1, 1000)
     result = outfitting_snapshot.search(criteria, want=want, max_pages=max_pages,
-                                        stop=args['stop'], refresh=bool(args.get('refresh', False)))
+                                        stop=args['stop'], refresh=bool(args.get('refresh', False)),
+                                        progress=args.get('progress'))
     results, truncated = _rows(result['rows'], args['return_rows'], args['fields'])
     stopped = bool(result.get('stopped')) or _stopped(args)
     complete = bool(result.get('complete')) and not stopped
@@ -720,7 +733,7 @@ def _cancelled_response(request_id, operation, started):
                 timings=dict(seconds=round(time.monotonic() - started, 3)))
 
 
-def run_request(request):
+def run_request(request, progress=None):
     started = time.monotonic()
     if not isinstance(request, dict):
         return _error_response(None, None, 'invalid_request', 'Request must be a JSON object.', started)
@@ -750,6 +763,10 @@ def run_request(request):
                                    or any(not isinstance(key, str) or not key for key in fields)):
             raise ValueError('limits.fields must be a non-empty list of non-empty row-key strings')
         arguments.update(stop=deadline.event, return_rows=return_rows, fields=fields)
+        if operation == 'search_full_outfitting':
+            arguments.pop('progress', None)
+            if progress is not None:
+                arguments['progress'] = progress
         payload, status, coverage, extras = spec['run'](arguments)
     except (KeyboardInterrupt, InterruptedError):
         return _cancelled_response(request_id, operation, started)
@@ -772,11 +789,16 @@ def run_request(request):
     return _clean(response)
 
 
-def log_call(event, operation, response=None):
+def log_call(event, operation, response=None, details=None):
     """Append a privacy-limited CLI lifecycle record without affecting stdout."""
     try:
         record = dict(timestamp=datetime.now(timezone.utc).isoformat(), event=event,
                       pid=os.getpid(), operation=operation if operation in OPERATIONS else None)
+        if details:
+            allowed = ('phase', 'page', 'pages', 'page_size', 'scanned', 'hits', 'total',
+                       'server_count', 'rows', 'seconds', 'exception_type', 'radius',
+                       'population_min', 'population_upper', 'stopped', 'paused')
+            record.update({key: value for key, value in details.items() if key in allowed})
         if response is not None:
             coverage = response.get('coverage') or {}
             error = response.get('error') or {}

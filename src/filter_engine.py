@@ -1128,7 +1128,7 @@ def tighten_distance_payload(kind, payload, conditions, coord_cache, notes):
 
 def search(kind, conditions, want=200, max_pages=25, progress=None,
             corrections=None, stop=None, notes=None, page_size=500, row_filter=None, http=None,
-            resume=None, route_bound=None, on_results=None):
+            resume=None, route_bound=None, on_results=None, finish_received_page=False):
     """Optionally return verified partial results and a resumable network pause."""
     import search_recovery
     if resume is not None:
@@ -1136,7 +1136,8 @@ def search(kind, conditions, want=200, max_pages=25, progress=None,
     try:
         with request_control.context(stop, lambda text: _report(progress, text, stage='网络冷却', done=0, work_total=None)):
             result = _search(kind, conditions, want, max_pages, progress, corrections,
-                             stop, notes, page_size, row_filter, http, resume, route_bound, on_results)
+                             stop, notes, page_size, row_filter, http, resume, route_bound, on_results,
+                             finish_received_page)
     except Exception as error:
         if isinstance(error, InterruptedError) and resume is not None and stop is not None and stop.is_set():
             result = (list(resume.get('rows', [])), resume.get('total', 0), resume.get('display_scanned', 0))
@@ -1158,7 +1159,7 @@ def search(kind, conditions, want=200, max_pages=25, progress=None,
 
 def _search(kind, conditions, want=200, max_pages=25, progress=None,
              corrections=None, stop=None, notes=None, page_size=500, row_filter=None, http=None,
-             resume=None, route_bound=None, on_results=None):
+             resume=None, route_bound=None, on_results=None, finish_received_page=False):
     """一次规划 -> 流式分页 -> 去重 -> 精确复核。
     返回 (rows, total_server, scanned)，终止原因记录在 notes。
     count 是后端封顶的候选数，不能据此判断已遍历全库。
@@ -1245,12 +1246,13 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
                 page=page, pages=max_pages, per=per, want=want)
         d = resume.get('batch') if resume is not None else None
         if d is None:
-            d = (http or _http_json)(f"{SPansh_BASE}/{kind}/search", p)
+            url = f"{SPansh_BASE}/{kind}/search"
+            d = http(url, p) if http is not None else _http_json(url, p, compressed=True)
             if resume is not None:
                 resume['batch'] = copy.deepcopy(d)
         else:
             d = copy.deepcopy(d)
-        if cancelled():
+        if cancelled() and not finish_received_page:
             reason = '已手动停止，返回部分结果'
             break
         if not isinstance(d, dict) or not isinstance(d.get("results"), list):
@@ -1285,7 +1287,7 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
         interrupted = False
         new_count = 0
         for r in rs:
-            if cancelled():
+            if cancelled() and not finish_received_page:
                 reason = "已手动停止，返回部分结果"
                 break
             ident = (kind, r.get("id") if kind == "stations" else r.get("id64"))

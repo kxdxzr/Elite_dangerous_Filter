@@ -349,7 +349,8 @@ def controller_systems(name, refresh=False, stop=None):
             if stop is not None and stop.is_set():
                 raise _Cancelled()
             data = eng._http_json(eng.SPansh_BASE + '/systems/search', {
-                'filters': {'controlling_minor_faction': {'value': [requested]}}, 'size': 500, 'page': page}, timeout=30)
+                'filters': {'controlling_minor_faction': {'value': [requested]}}, 'size': 500, 'page': page},
+                timeout=30, compressed=True)
             rows = data.get('results') if isinstance(data, dict) else None
             if not isinstance(rows, list):
                 raise ValueError('Invalid controller-system response; coverage is unknown.')

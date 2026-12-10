@@ -316,9 +316,65 @@ class HgeToolTests(unittest.TestCase):
         filters = http.call_args.args[1]['filters']
         self.assertIn('population', filters)
         self.assertNotIn('updated_at', filters)  # Shared engine verifies timestamps locally.
-        self.assertNotIn('allegiance', filters)
+        self.assertEqual(filters['allegiance'], {'value': ['Federation']})
         self.assertNotIn('controlling_minor_faction_state', filters)
+        self.assertNotIn('minor_faction_presences', filters)
         self.assertNotIn('_hge', response['results'][1])
+
+    def test_system_allegiance_prefilter_retains_controller_verification(self):
+        for material, expected in [('improvised', ['Alliance', 'Independent']),
+                                   ('all', ['Alliance', 'Empire', 'Federation', 'Independent'])]:
+            with self.subTest(material=material), \
+                    patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                    patch.object(eng, '_http_json', return_value=dict(count=0, results=[])) as http:
+                tool._search_once(tool.Criteria(material=material), now=NOW)
+                filters = http.call_args.args[1]['filters']
+                self.assertEqual(filters['allegiance'], {'value': expected})
+                self.assertNotIn('minor_faction_presences', filters)
+                self.assertNotIn('controlling_minor_faction_state', filters)
+
+    def test_trace_reports_stage_and_network_request_without_changing_hits(self):
+        events = []
+        row = system(name='Good')
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                patch.object(eng, '_http_json', return_value=dict(count=1, results=[row])):
+            result = tool.search(tool.Criteria(want=1), now=NOW,
+                                 trace=lambda event, **details: events.append((event, details)))
+        self.assertEqual([name for name, _ in events],
+                         ['stage_start', 'request_start', 'request_finish', 'stage_finish'])
+        self.assertEqual(events[2][1]['rows'], 1)
+        self.assertEqual(events[3][1]['hits'], 1)
+        self.assertEqual(result['rows'][0]['name'], 'Good')
+
+    def test_deadline_during_request_processes_received_page_without_fetching_next(self):
+        stop = threading.Event()
+        rows = [system(name=f'Candidate {i}', id64=i + 1) for i in range(500)]
+
+        def fetch(*args, **kwargs):
+            stop.set()
+            return dict(count=501, results=rows)
+
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                patch.object(eng, '_http_json', side_effect=fetch) as http:
+            result = tool.search(tool.Criteria(want=2), stop=stop, now=NOW)
+        self.assertEqual([row['name'] for row in result['rows']], ['Candidate 0', 'Candidate 1'])
+        self.assertTrue(result['stopped'])
+        self.assertEqual(http.call_count, 1)
+        self.assertNotIn('fallback', result)
+
+    def test_deadline_does_not_start_material_trader_checks(self):
+        stop = threading.Event()
+        def fetch(*args, **kwargs):
+            stop.set()
+            return dict(count=1, results=[system(name='Candidate')])
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                patch.object(eng, '_http_json', side_effect=fetch), \
+                patch.object(tool, 'find_manufactured_trader') as trader:
+            result = tool.search(tool.Criteria(want=1, require_manufactured_trader=True),
+                                 stop=stop, now=NOW)
+        self.assertTrue(result['stopped'])
+        self.assertEqual(result['rows'], [])
+        trader.assert_not_called()
 
     def test_network_error_and_stop_retain_only_verified_results(self):
         rows = [system(id64=i, name=f'Candidate {i}', state='Election' if i == 0 else 'Boom') for i in range(500)]

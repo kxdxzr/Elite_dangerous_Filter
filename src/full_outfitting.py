@@ -291,6 +291,8 @@ def request_json(url, payload=None, *, stop=None, progress=None):
         catalogue.check_stop(stop)
         try:
             with eng.request_control.context(stop, progress):
+                if url.startswith(eng.SPansh_BASE + '/'):
+                    return eng._http_json(url, payload, compressed=True)
                 return eng._http_json(url, payload)
         except (urllib.error.URLError, TimeoutError) as exc:
             transient = not isinstance(exc, urllib.error.HTTPError) or exc.code in (500, 502, 503, 504)

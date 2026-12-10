@@ -2,6 +2,8 @@
 
 ## English
 
+For the detailed Chinese integration and operation reference, see [agent-cli-reference-zh-CN.md](agent-cli-reference-zh-CN.md). Use `describe` and `options` as the runtime source of truth for the installed version.
+
 Development source only; existing release executables are unchanged.
 
 The individual scripts in `src/agent_tools/` expose the GUI's search core as one-shot JSON tools. Choose the script by task, for example `search_pve.py`, `search_hge.py`, or `read_current_system.py`. Each accepts its argument object on stdin and prints one JSON response. Run a script with `--describe` to inspect its arguments. The shared implementation and the optional compatibility dispatcher `agent_cli.py` are also in that folder; no GUI or Tk import is required.
@@ -32,6 +34,7 @@ A response carries `interface_version`, `application_version`, `operation`, `req
 
 Each CLI process appends start/finish JSON lines to `data/agent_cli.log.jsonl` under the project root (or `$ELITE_FILTER_DATA_DIR/agent_cli.log.jsonl` when set). Records contain UTC time, process ID, operation, status, duration and available coverage/error codes; they omit arguments, request IDs, results and error messages. A start without finish may indicate termination, but does not prove its cause. Logging is best-effort; write failures go to stderr and do not alter JSON output. The file grows until manually managed.
 Set `ELITE_FILTER_CLI_LOG_DIR` to override only the log directory, independently of the data/cache directory.
+HGE additionally logs stage boundaries, candidate page progress and request start/finish/error with elapsed time; an unmatched request start can indicate an interrupted or stalled request, but does not prove the cause. Request page numbers are zero-based; progress events use the search engine's phase-specific page value. Reference-system resolution is logged as a progress phase, but its individual network calls are not timed.
 
 ### Operations
 
@@ -43,6 +46,8 @@ Use `describe` for each operation's exact argument schema. Notable semantics:
 
 - `get_system_bgs`: `{"system":"Sol"}` returns one system's Spansh faction influence (0–1 and percent), primary, active, pending and recovering states and counts. Names are resolved exact-first; automatic corrections appear in `warnings`. `coverage.fetched_at` is the query time, while `system.updated_at` is the upstream system record time, not a separately dated faction update. Missing or malformed faction records yield `partial`, not a confirmed absence. State counts count faction records; an active state can occur in multiple factions, and one faction can have multiple active states. `at_war` counts factions with War or Civil War as primary or active state. This is not live BGS and does not report or infer conflict zones or faction pairings. `limits.return_rows` and `limits.fields` do not apply to this single-system response.
 - `search_hge`: `population`/`freshness` accept either the option label or a number equal to one option's bound (e.g. `freshness: 168`); see `options` group `hge_freshness_options`. Defaults are 100 ly and at least 10 billion population. When using those defaults and a normally completed query returns fewer than `want`, it first expands the radius to 200 ly, then lowers population stepwise to 1 billion, 100 million, 10 million and 1 million, merging results and stopping when enough are found. The response reports the applied values in `criteria` and the requested/applied values and stages in `fallback`; stopped or network-interrupted searches do not retry. Faction states come from system records, not live signal spawns.
+  On cooperative cancellation, HGE checks a successfully received page locally up to `want` before returning, but does not start another page or a new material-trader lookup. A pending request can still delay cancellation; a hard process kill cannot return partial results.
+  The server prefilters by system allegiance; missing or inconsistent system allegiance can exclude candidates even if the controlling faction record would match. The controller and its active states are verified locally.
   Omit `radius` to allow the default 100-to-200 ly expansion. If `radius` is supplied explicitly, including `100`, it is a strict bound; the population fallback can still apply within that bound.
   `want` defaults to 5 candidate systems; set it explicitly to request a different number.
 - `search_engineer_shopping`: `purchases` is the list of everything to buy (AND semantics, not OR); each entry is `{name, class?, rating?, weapon_mode?, discounted? (default true), fresh_days?}`. `destination` accepts an `engineer_destinations` entry or a system name.
@@ -57,6 +62,8 @@ Use `describe` for each operation's exact argument schema. Notable semantics:
 Machine-readable keys and error codes are English; human-facing `notes` follow the search core and are currently Chinese.
 
 ## 中文
+
+详细接入、逐操作参数和故障排查见 [Agent CLI 完整参考](agent-cli-reference-zh-CN.md)。实际安装版本的参数和枚举请以 `describe`、`options` 为准。
 
 仅在开发源码中；已发布 EXE 未被替换。
 
@@ -78,6 +85,7 @@ stdin 传 UTF-8 JSON 请求，或用 `--input 文件`（`--pretty` 缩进输出�
 
 每次 CLI 进程在项目根目录 `data/agent_cli.log.jsonl` 追加开始／结束记录；设置 `ELITE_FILTER_DATA_DIR` 时写入该目录。记录 UTC 时间、进程号、操作、状态、耗时和可用的覆盖统计／错误代码，不记录参数、request ID、结果或错误原文。有开始无结束可能是进程被终止，但不能单凭此确定原因。日志写入失败只向 stderr 提示，不影响 JSON 输出；文件会持续增长，需手动管理。
 可单独设置 `ELITE_FILTER_CLI_LOG_DIR` 指定日志目录，不改变数据／缓存目录。
+HGE 额外记录人口／半径阶段、候选分页进度，以及请求开始、结束或错误和耗时；请求开始后没有结束可能是请求阻塞或进程中断，不能单凭日志断定原因。请求页码从 0 开始，进度事件沿用搜索引擎对应阶段的页码。参考星系解析记录为进度阶段，不记录其中每个网络请求的耗时。
 
 ### 操作清单
 
@@ -89,6 +97,8 @@ stdin 传 UTF-8 JSON 请求，或用 `--input 文件`（`--pretty` 缩进输出�
 
 - `get_system_bgs`：传入 `{"system":"Sol"}`，查询单个星系的派系影响力（0–1 原值及百分比）、主状态、活跃／待定／恢复状态和数量。优先精确匹配，自动纠错时在 `warnings` 明示。`coverage.fetched_at` 是本次查询时间，`system.updated_at` 是上游星系记录时间，不代表派系有单独的更新时间。派系记录缺失或格式异常返回 `partial`，不代表没有派系。状态统计按派系记录计数，同一派系可具有多个活跃状态；`at_war` 统计主状态或活跃状态为 War／Civil War 的派系数。数据不是实时 BGS，不提供或推断冲突区和派系对阵。该单星系响应不使用 `limits.return_rows`／`limits.fields`。
 - `search_hge`：`population`/`freshness` 可传选项标签，也可传等于某选项边界的数字（如 `freshness: 168`），见 `options` 组 `hge_freshness_options`。CLI 默认 100 ly、至少 100 亿人口；使用默认值且正常完成但结果少于 `want` 时，先扩大到 200 ly，仍不足依次降到 10 亿、1 亿、1000 万、100 万并合并结果，足够时停止。响应里的 `criteria` 是实际使用的范围与人口档位，`fallback` 记录请求值、实际值和各回退阶段；停止或网络中断不触发回退。派系状态取自星系记录，不是实时信号刷点。
+  协作式停止时，HGE 会对已成功收到的当前页继续本地核验，直到达到 `want` 或处理完该页，不再请求新页，也不会发起新的材料商人核查。正在进行的请求仍可能延迟停止；外部强杀无法返回部分结果。
+  服务端按星系阵营预筛选，本地再核验控制派系及其活跃状态；若星系阵营缺失或与控制派系记录不一致，可能漏掉候选。
   省略 `radius` 才允许默认半径从 100 扩大到 200 ly；显式传入 `radius`（包括 `100`）时严格遵守指定范围，人口仍可在该范围内按规则回退。
   默认目标为 5 个候选星系；可显式指定 `want` 调整数量。
 - `search_engineer_shopping`：`purchases` 是要买齐的全部商品（"与"关系，不是"或"）；每项为 `{name, class?, rating?, weapon_mode?, discounted?（默认 true）, fresh_days?}`；`destination` 可用 `engineer_destinations` 条目或星系名。

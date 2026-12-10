@@ -7,6 +7,7 @@ Freshness is system-record updated_at, NOT an independently dated faction fact.
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import math
+import time
 
 import filter_engine as eng
 
@@ -193,7 +194,7 @@ def find_manufactured_trader(system, *, max_pages=25, stop=None, page_size=100):
     raise ValueError('Material-trader station page limit reached; evidence incomplete.')
 
 
-def _search_once(criteria, *, stop=None, progress=None, now=None, population_upper=None):
+def _search_once(criteria, *, stop=None, progress=None, now=None, population_upper=None, trace=None):
     conditions = [dict(type='distance', ref_system=criteria.reference.strip(),
                        min_ly=None, max_ly=float(criteria.radius), mode='inside')]
     minimum = POPULATION_OPTIONS[criteria.population]
@@ -204,16 +205,48 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
     hours = FRESHNESS_OPTIONS[criteria.freshness]
     if hours is not None:
         conditions.append(dict(field='last_updated_at', op='>=', text=(now - timedelta(hours=hours)).isoformat()))
-    # No allegiance/state push-down: system allegiance can differ from the
-    # controller, and a singular top-level state can omit a second active state.
+    # Use the system's allegiance to reduce paging. Missing or inconsistent
+    # top-level data can exclude a valid controller; verify the controller
+    # locally and keep state local because singular state filters miss matches.
+    allegiances = sorted({allegiance for key, (_, allowed, _) in RULES.items()
+                          if criteria.material in ('all', key) for allegiance in allowed})
+
+    def fetch(url, payload):
+        payload = dict(payload, filters=dict(payload['filters']))
+        payload['filters']['allegiance'] = {'value': allegiances}
+        started = time.monotonic()
+        if trace:
+            trace('request_start', page=payload.get('page'), page_size=payload.get('size'))
+        try:
+            response = eng._http_json(url, payload, compressed=True)
+        except Exception as exc:
+            if trace:
+                trace('request_error', page=payload.get('page'),
+                      seconds=round(time.monotonic() - started, 3),
+                      exception_type=type(exc).__name__)
+            raise
+        if trace:
+            trace('request_finish', page=payload.get('page'),
+                  seconds=round(time.monotonic() - started, 3),
+                  server_count=response.get('count') if isinstance(response, dict) else None,
+                  rows=len(response['results']) if isinstance(response, dict)
+                  and isinstance(response.get('results'), list) else None)
+        return response
+
     def verify(row):
         evidence = candidate(row, criteria, now)
         if evidence is None:
             return False
         if criteria.require_manufactured_trader:
+            if stop is not None and stop.is_set():
+                return False  # No new network checks after the deadline.
             eng._report(progress, '正在核实人造材料商人…')
             try:
                 trader = find_manufactured_trader(row, max_pages=criteria.max_pages, stop=stop)
+            except InterruptedError:
+                if stop is None or not stop.is_set():
+                    raise
+                return False
             except ValueError:
                 note = '部分候选的人造材料商人资料无法核实，未计入结果'
                 if note not in notes:
@@ -227,9 +260,9 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
 
     checkpoint, notes = {}, []
     rows, total, scanned = eng.search('systems', conditions, want=criteria.want,
-                                     max_pages=criteria.max_pages, row_filter=verify,
-                                     stop=stop, progress=progress, notes=notes, resume=checkpoint,
-                                     http=lambda url, payload: eng._http_json(url, payload, compressed=True))
+                                      max_pages=criteria.max_pages, row_filter=verify,
+                                      stop=stop, progress=progress, notes=notes, resume=checkpoint,
+                                     http=fetch, finish_received_page=True)
     if checkpoint.get('error'):
         notes = [n for n in notes if n != '网络暂时异常，已保留核实结果；可继续检索']
         notes.append('网络暂时异常，已保留核实结果；重新查询获取最新候选')
@@ -290,7 +323,7 @@ def _exhausted(result):
 
 def search(criteria, *, stop=None, progress=None, now=None,
            fallback_radius=FALLBACK_RADIUS, fallback_population=FALLBACK_POPULATION,
-           fallback_from_radius=DEFAULT_RADIUS):
+           fallback_from_radius=DEFAULT_RADIUS, trace=None):
     criteria.validate()
     if fallback_radius is not None:
         if (isinstance(fallback_radius, bool) or not math.isfinite(float(fallback_radius))
@@ -301,7 +334,14 @@ def search(criteria, *, stop=None, progress=None, now=None,
             or fallback_population not in POPULATION_OPTIONS):
         raise ValueError('请选择有效的人口回退档位')
     now = now or datetime.now(timezone.utc)
-    primary = _search_once(criteria, stop=stop, progress=progress, now=now)
+    if trace:
+        trace('stage_start', radius=criteria.radius, population_min=POPULATION_OPTIONS[criteria.population])
+    primary = _search_once(criteria, stop=stop, progress=progress, now=now,
+                           **({'trace': trace} if trace else {}))
+    if trace:
+        trace('stage_finish', radius=criteria.radius, population_min=POPULATION_OPTIONS[criteria.population],
+              scanned=primary['scanned'], hits=len(primary['rows']), stopped=primary['stopped'],
+              paused=primary['paused'])
     primary_hits, primary_scanned = len(primary['rows']), primary['scanned']
     if not _short(primary, criteria, stop):
         return primary
@@ -345,13 +385,21 @@ def search(criteria, *, stop=None, progress=None, now=None,
                  and previous_min is not None and current_min is not None
                  and current_min < previous_min else None)
         try:
+            if trace:
+                trace('stage_start', radius=stage.radius, population_min=current_min, population_upper=upper)
             extra = _search_once(stage, stop=stop, progress=progress, now=now,
-                                 population_upper=upper)
+                                 population_upper=upper, **({'trace': trace} if trace else {}))
         except Exception as exc:
+            if trace:
+                trace('stage_error', exception_type=type(exc).__name__)
             combined['error'] = str(exc)
             combined['notes'].append(
                 f'回退到 {float(stage.radius):g} ly / {stage.population} 时出错：{exc}；保留已核实结果')
             break
+        if trace:
+            trace('stage_finish', radius=stage.radius, population_min=current_min,
+                  scanned=extra['scanned'], hits=len(extra['rows']),
+                  stopped=extra['stopped'], paused=extra['paused'])
         stage_info.append(dict(radius=stage.radius, population=stage.population,
                                hits=len(extra['rows']), scanned=extra['scanned'],
                                paused=extra['paused'], error=extra['error'],
