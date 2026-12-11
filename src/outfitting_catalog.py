@@ -297,7 +297,8 @@ def special_issues(items):
     return issues
 
 
-def load(stop=None, progress=None, refresh=False, http=None, archive_fetch=None, include_special=False, facts_fetch=None):
+def load(stop=None, progress=None, refresh=False, http=None, archive_fetch=None, include_special=False, facts_fetch=None,
+         previous_catalog=None):
     """Build/cache public facts. Cancellation/failed audits never replace a cache."""
     check_stop(stop)
     import catalog_updates
@@ -311,14 +312,18 @@ def load(stop=None, progress=None, refresh=False, http=None, archive_fetch=None,
     http = http or eng._http_json
     archive_fetch = archive_fetch or download_archive
     path = data_file(CACHE_NAME)
-    cached = session_store.load(path)
     exclusions = default_unverified_exclusions()
-    valid = (not refresh and isinstance(cached, dict) and cached.get('schema') == SCHEMA
-             and cached.get('revision') == REVISION and isinstance(cached.get('items'), list)
-             and cached['items'] and cached.get('fingerprint') == fingerprint(cached)
-             and cached.get('identity_revision') == identity.REVISION and cached.get('module_facts')
-             and cached.get('unverified_exclusions') == exclusions
-             and not cached.get('issues'))
+    def valid_cache(cached):
+        return (not refresh and isinstance(cached, dict) and cached.get('schema') == SCHEMA
+                and cached.get('revision') == REVISION and isinstance(cached.get('items'), list)
+                and cached['items'] and cached.get('fingerprint') == fingerprint(cached)
+                and cached.get('identity_revision') == identity.REVISION and cached.get('module_facts')
+                and cached.get('unverified_exclusions') == exclusions and not cached.get('issues'))
+
+    if valid_cache(previous_catalog):
+        return previous_catalog
+    cached = session_store.load(path)
+    valid = valid_cache(cached)
     if valid:
         return cached
     items = {variant(item): item for item in cached['items']} if valid else {}

@@ -114,6 +114,15 @@ class OutfittingSnapshotTests(unittest.TestCase):
         self.build(refresh=True)
         self.assertEqual(len(snapshots.read()['rows']), 2)
 
+    def test_refresh_passes_previous_catalog_but_fetches_new_inventory(self):
+        self.build()
+        previous_catalog = snapshots.read()['catalog']
+        with patch.object(snapshots.catalogue, 'load', return_value=copy.deepcopy(self.catalog)) as load, \
+                patch.object(tool, 'search', return_value=copy.deepcopy(self.fetched)) as fetch:
+            snapshots.search(tool.build_criteria('Sol', 500), refresh=True)
+        self.assertEqual(load.call_args.kwargs['previous_catalog'], previous_catalog)
+        fetch.assert_called_once()
+
     def test_extra_station_is_filtered_and_uses_actual_stock(self):
         criteria = tool.build_criteria('Colonia', 50)
         with patch.object(tool, 'request_json', return_value=dict(results=[

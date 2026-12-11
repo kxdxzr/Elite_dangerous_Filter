@@ -247,14 +247,25 @@ def _hge(args):
         if phase in ('resolve', 'fetch', 'page'):
             log_call('hge_progress', 'search_hge', details={
                 key: details.get(key) for key in ('phase', 'page', 'pages', 'scanned', 'hits', 'total')
-                if key in details})
+                 if key in details})
 
+    sent = 0
+    def on_results(rows):
+        nonlocal sent
+        for row in rows:
+            if sent >= args['return_rows']:
+                return
+            projected, _ = _rows([row], 1, args['fields'])
+            args['candidate_callback'](projected[0])
+            sent += 1
+
+    streaming = {'on_results': on_results} if args.get('candidate_callback') else {}
     if 'radius' in raw:
         result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=None,
-                                 trace=trace, progress=progress)
+                                 trace=trace, progress=progress, **streaming)
     else:
         result = hge_tool.search(criteria, stop=args['stop'], fallback_radius=200,
-                                 fallback_from_radius=100, trace=trace, progress=progress)
+                                 fallback_from_radius=100, trace=trace, progress=progress, **streaming)
     results, truncated = _rows(result['rows'], args['return_rows'], args['fields'])
     stopped = bool(result.get('stopped')) or _stopped(args)
     failed = bool(result.get('paused') or result.get('error'))
@@ -733,7 +744,7 @@ def _cancelled_response(request_id, operation, started):
                 timings=dict(seconds=round(time.monotonic() - started, 3)))
 
 
-def run_request(request, progress=None):
+def run_request(request, progress=None, candidate_callback=None):
     started = time.monotonic()
     if not isinstance(request, dict):
         return _error_response(None, None, 'invalid_request', 'Request must be a JSON object.', started)
@@ -763,6 +774,9 @@ def run_request(request, progress=None):
                                    or any(not isinstance(key, str) or not key for key in fields)):
             raise ValueError('limits.fields must be a non-empty list of non-empty row-key strings')
         arguments.update(stop=deadline.event, return_rows=return_rows, fields=fields)
+        arguments.pop('candidate_callback', None)
+        if operation == 'search_hge' and candidate_callback is not None:
+            arguments['candidate_callback'] = candidate_callback
         if operation == 'search_full_outfitting':
             arguments.pop('progress', None)
             if progress is not None:
@@ -827,6 +841,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--input', help='UTF-8 JSON request file; default stdin')
     parser.add_argument('--pretty', action='store_true', help='Indent the stdout envelope')
+    parser.add_argument('--stream-hge', action='store_true', help='Output HGE candidates and final envelope as JSON Lines')
     args = parser.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding='utf-8')
@@ -847,13 +862,20 @@ def main(argv=None):
     else:
         operation = request.get('operation') if isinstance(request, dict) else None
         log_call('start', operation if isinstance(operation, str) else None)
-        response = run_request(request)
+        def candidate(row):
+            event = dict(event='candidate', operation='search_hge', request_id=request.get('request_id'),
+                         result=row)
+            sys.stdout.write(json.dumps(_clean(event), ensure_ascii=False, allow_nan=False) + '\n')
+            sys.stdout.flush()
+        response = run_request(request, candidate_callback=candidate if args.stream_hge else None)
     log_call('finish', response.get('operation'), response)
     try:
         text = json.dumps(response, ensure_ascii=False, allow_nan=False)
     except ValueError:
         text = json.dumps(_clean(response), ensure_ascii=False, allow_nan=False)
-    if args.pretty:
+    if args.stream_hge:
+        text = json.dumps(dict(event='final', response=json.loads(text)), ensure_ascii=False, allow_nan=False)
+    elif args.pretty:
         text = json.dumps(json.loads(text), ensure_ascii=False, allow_nan=False, indent=2)
     sys.stdout.write(text + '\n')
     if response.get('status') == 'error':

@@ -194,9 +194,10 @@ def find_manufactured_trader(system, *, max_pages=25, stop=None, page_size=100):
     raise ValueError('Material-trader station page limit reached; evidence incomplete.')
 
 
-def _search_once(criteria, *, stop=None, progress=None, now=None, population_upper=None, trace=None):
+def _search_once(criteria, *, stop=None, progress=None, now=None, population_upper=None, radius_lower=None,
+                 trace=None, on_results=None, search_want=None, exclude_keys=None):
     conditions = [dict(type='distance', ref_system=criteria.reference.strip(),
-                       min_ly=None, max_ly=float(criteria.radius), mode='inside')]
+                       min_ly=radius_lower, max_ly=float(criteria.radius), mode='inside')]
     minimum = POPULATION_OPTIONS[criteria.population]
     if minimum is not None:
         conditions.append(dict(field='population', op='>' if minimum == 0 else '>=', text=minimum))
@@ -214,6 +215,16 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
     def fetch(url, payload):
         payload = dict(payload, filters=dict(payload['filters']))
         payload['filters']['allegiance'] = {'value': allegiances}
+        if hours is not None:
+            # Keep a generous margin on both sides; candidate() still applies
+            # the exact freshness rule, including rejection of future records.
+            utc_now = now.astimezone(timezone.utc)
+            lower = utc_now - timedelta(hours=hours, days=1)
+            upper = utc_now + timedelta(days=1)
+            payload['filters']['updated_at'] = {
+                'comparison': '<=>',
+                'value': [lower.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                          upper.strftime('%Y-%m-%dT%H:%M:%SZ')]}
         started = time.monotonic()
         if trace:
             trace('request_start', page=payload.get('page'), page_size=payload.get('size'))
@@ -234,6 +245,8 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
         return response
 
     def verify(row):
+        if exclude_keys and _system_key(row) in exclude_keys:
+            return False
         evidence = candidate(row, criteria, now)
         if evidence is None:
             return False
@@ -259,10 +272,10 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
         return True
 
     checkpoint, notes = {}, []
-    rows, total, scanned = eng.search('systems', conditions, want=criteria.want,
+    rows, total, scanned = eng.search('systems', conditions, want=search_want or criteria.want,
                                       max_pages=criteria.max_pages, row_filter=verify,
                                       stop=stop, progress=progress, notes=notes, resume=checkpoint,
-                                     http=fetch, finish_received_page=True)
+                                      http=fetch, finish_received_page=True, on_results=on_results)
     if checkpoint.get('error'):
         notes = [n for n in notes if n != '网络暂时异常，已保留核实结果；可继续检索']
         notes.append('网络暂时异常，已保留核实结果；重新查询获取最新候选')
@@ -323,7 +336,7 @@ def _exhausted(result):
 
 def search(criteria, *, stop=None, progress=None, now=None,
            fallback_radius=FALLBACK_RADIUS, fallback_population=FALLBACK_POPULATION,
-           fallback_from_radius=DEFAULT_RADIUS, trace=None):
+           fallback_from_radius=DEFAULT_RADIUS, trace=None, on_results=None):
     criteria.validate()
     if fallback_radius is not None:
         if (isinstance(fallback_radius, bool) or not math.isfinite(float(fallback_radius))
@@ -334,9 +347,18 @@ def search(criteria, *, stop=None, progress=None, now=None,
             or fallback_population not in POPULATION_OPTIONS):
         raise ValueError('请选择有效的人口回退档位')
     now = now or datetime.now(timezone.utc)
+    emitted = set()
+    def emit(rows):
+        for row in rows:
+            key = _system_key(row)
+            if key not in emitted and len(emitted) < criteria.want:
+                emitted.add(key)
+                on_results([row])
+
     if trace:
         trace('stage_start', radius=criteria.radius, population_min=POPULATION_OPTIONS[criteria.population])
     primary = _search_once(criteria, stop=stop, progress=progress, now=now,
+                           **({'on_results': emit} if on_results else {}),
                            **({'trace': trace} if trace else {}))
     if trace:
         trace('stage_finish', radius=criteria.radius, population_min=POPULATION_OPTIONS[criteria.population],
@@ -384,11 +406,19 @@ def search(criteria, *, stop=None, progress=None, now=None,
         upper = (previous_min if covered and float(previous.radius) == float(stage.radius)
                  and previous_min is not None and current_min is not None
                  and current_min < previous_min else None)
+        radius_lower = (max(0.0, float(previous.radius) - 0.001)
+                        if covered and previous.population == stage.population
+                        and float(previous.radius) < float(stage.radius) else None)
         try:
             if trace:
                 trace('stage_start', radius=stage.radius, population_min=current_min, population_upper=upper)
             extra = _search_once(stage, stop=stop, progress=progress, now=now,
-                                 population_upper=upper, **({'trace': trace} if trace else {}))
+                                 population_upper=upper,
+                                 search_want=criteria.want - len(combined['rows']),
+                                 exclude_keys={_system_key(row) for row in combined['rows']},
+                                 **({'radius_lower': radius_lower} if radius_lower is not None else {}),
+                                 **({'on_results': emit} if on_results else {}),
+                                 **({'trace': trace} if trace else {}))
         except Exception as exc:
             if trace:
                 trace('stage_error', exception_type=type(exc).__name__)

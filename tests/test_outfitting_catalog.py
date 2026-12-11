@@ -80,6 +80,11 @@ class OutfittingCatalogTests(unittest.TestCase):
             self.assertEqual(result['issues'], [])
             with patch.object(tool.eng, '_http_json', side_effect=AssertionError('network')):
                 self.assertEqual(tool.load()['items'], result['items'])
+                Path(directory, 'catalog.json').unlink()
+                self.assertEqual(tool.load(previous_catalog=result)['items'], result['items'])
+                invalid = dict(result, fingerprint='invalid')
+                with self.assertRaisesRegex(AssertionError, 'network'):
+                    tool.load(previous_catalog=invalid)
             stop = threading.Event()
             stop.set()
             with self.assertRaises(InterruptedError):

@@ -40,6 +40,43 @@ def fake_search(kind, conditions, *, want, max_pages, stop=None,
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_hge_stream_projects_and_limits_candidates(self):
+        observed = []
+        def fake_search(criteria, **kwargs):
+            rows = [{'name': 'First', 'population': 7}, {'name': 'Second', 'population': 8}]
+            for row in rows:
+                kwargs['on_results']([row])
+            return dict(rows=rows, notes=['已达到所需结果数，返回首批命中'], scanned=2,
+                        total=2, criteria=criteria, stopped=False, paused=False, error='')
+        with patch.object(agent_cli.hge_tool, 'search', side_effect=fake_search):
+            result = agent_cli.run_request(
+                request('search_hge', {'reference': 'Sol'},
+                        limits={'fields': ['name'], 'return_rows': 1}),
+                candidate_callback=observed.append)
+        self.assertEqual(observed, [{'name': 'First'}])
+        self.assertEqual(result['results'], [{'name': 'First'}])
+
+    def test_stream_hge_json_lines_and_normal_protocol(self):
+        request_data = request('search_hge', {'reference': 'Sol'}, request_id='sample')
+        def fake_run(data, progress=None, candidate_callback=None):
+            if candidate_callback:
+                candidate_callback({'name': 'First'})
+            return {'operation': 'search_hge', 'status': 'ok', 'results': [{'name': 'First'}]}
+        for flag in (True, False):
+            out = StringIO()
+            with self.subTest(stream=flag), patch.object(sys, 'stdin', StringIO(json.dumps(request_data))), \
+                    patch.object(agent_cli, 'run_request', side_effect=fake_run), \
+                    patch.object(agent_cli, 'log_call'), redirect_stdout(out):
+                self.assertEqual(agent_cli.main(['--stream-hge'] if flag else []), 0)
+            lines = [json.loads(line) for line in out.getvalue().splitlines()]
+            if flag:
+                self.assertEqual([line['event'] for line in lines], ['candidate', 'final'])
+                self.assertEqual(lines[0]['request_id'], 'sample')
+                self.assertEqual(lines[1]['response']['status'], 'ok')
+            else:
+                self.assertEqual(len(lines), 1)
+                self.assertEqual(lines[0]['status'], 'ok')
+
     def test_capabilities_lists_operations_and_limits(self):
         response = run('capabilities')
         self.assertEqual(response['status'], 'ok')

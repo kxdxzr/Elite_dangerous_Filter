@@ -151,6 +151,71 @@ class HgeToolTests(unittest.TestCase):
                                  ('至少 1 亿', 1_000_000_000), ('至少 1000 万', 100_000_000),
                                  ('至少 100 万', 10_000_000)])
 
+    def test_radius_fallback_excludes_covered_inner_circle_only(self):
+        for complete in (True, False):
+            calls = []
+            def once(criteria, **kwargs):
+                calls.append((criteria.radius, criteria.population, kwargs.get('radius_lower'),
+                              kwargs.get('population_upper')))
+                return dict(rows=[], scanned=0, total=0,
+                            notes=['候选分页已取完'] if complete else ['达到翻页上限，检索未完成'],
+                            fetched_at=NOW.isoformat(), criteria=criteria,
+                            paused=False, error='', stopped=False)
+            with self.subTest(complete=complete), patch.object(tool, '_search_once', side_effect=once):
+                tool.search(tool.Criteria(radius=100, want=1), now=NOW,
+                            fallback_radius=200, fallback_from_radius=100)
+            self.assertEqual(calls[1][:3], (200.0, '至少 100 亿', 99.999 if complete else None))
+            self.assertIsNone(calls[2][2])
+            self.assertEqual(calls[2][3], 10_000_000_000 if complete else None)
+
+    def test_radius_lower_sent_to_server(self):
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                patch.object(eng, '_http_json', return_value=dict(count=0, results=[])) as http:
+            tool._search_once(tool.Criteria(radius=200), now=NOW, radius_lower=99.999)
+        self.assertEqual(http.call_args.args[1]['filters']['distance'], {'min': 99.999, 'max': 200.0})
+
+    def test_stream_deduplicates_across_fallback_stages(self):
+        first = system(name='First', id64=1)
+        second = system(name='Second', id64=2)
+        calls = []
+        def once(criteria, **kwargs):
+            calls.append(criteria.radius)
+            rows = [first] if len(calls) == 1 else [first, second]
+            for row in rows:
+                kwargs['on_results']([row])
+            return dict(rows=rows, scanned=len(rows), total=len(rows), notes=['候选分页已取完'],
+                        fetched_at=NOW.isoformat(), criteria=criteria, paused=False, error='', stopped=False)
+        events = []
+        with patch.object(tool, '_search_once', side_effect=once):
+            result = tool.search(tool.Criteria(want=2), now=NOW,
+                                 on_results=lambda rows: events.extend(rows))
+        self.assertEqual([row['name'] for row in events], ['First', 'Second'])
+        self.assertEqual([row['name'] for row in result['rows']], ['First', 'Second'])
+
+    def test_fallback_searches_only_remaining_unique_candidates(self):
+        first = system(name='First', id64=1)
+        second = system(name='Second', id64=2)
+        calls = []
+        def once(criteria, **kwargs):
+            calls.append(kwargs)
+            rows = [first] if len(calls) == 1 else [second]
+            return dict(rows=rows, scanned=1, total=1, notes=['候选分页已取完'],
+                        fetched_at=NOW.isoformat(), criteria=criteria, paused=False, error='', stopped=False)
+        with patch.object(tool, '_search_once', side_effect=once):
+            result = tool.search(tool.Criteria(want=2), now=NOW)
+        self.assertEqual(calls[1]['search_want'], 1)
+        self.assertEqual(calls[1]['exclude_keys'], {tool._system_key(first)})
+        self.assertEqual([row['name'] for row in result['rows']], ['First', 'Second'])
+
+    def test_previously_returned_candidate_does_not_consume_stage_limit(self):
+        first = system(name='First', id64=1)
+        second = system(name='Second', id64=2)
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                patch.object(eng, '_http_json', return_value=dict(count=2, results=[first, second])):
+            result = tool._search_once(tool.Criteria(want=2), now=NOW, search_want=1,
+                                       exclude_keys={tool._system_key(first)})
+        self.assertEqual([row['name'] for row in result['rows']], ['Second'])
+
     def test_population_band_disabled_after_incomplete_or_capped_scan(self):
         for note, total in [('达到翻页上限，检索未完成', 100), ('候选分页已取完', 10000)]:
             calls = []
@@ -315,11 +380,19 @@ class HgeToolTests(unittest.TestCase):
         self.assertEqual(again['rows'][0]['_hge']['controller'], 'Controller')
         filters = http.call_args.args[1]['filters']
         self.assertIn('population', filters)
-        self.assertNotIn('updated_at', filters)  # Shared engine verifies timestamps locally.
+        self.assertEqual(filters['updated_at']['value'],
+                         [(NOW - timedelta(hours=48)).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                          (NOW + timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')])
         self.assertEqual(filters['allegiance'], {'value': ['Federation']})
         self.assertNotIn('controlling_minor_faction_state', filters)
         self.assertNotIn('minor_faction_presences', filters)
         self.assertNotIn('_hge', response['results'][1])
+
+    def test_unlimited_freshness_does_not_filter_server_timestamp(self):
+        with patch.object(eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                patch.object(eng, '_http_json', return_value=dict(count=0, results=[])) as http:
+            tool._search_once(tool.Criteria(freshness='不限'), now=NOW)
+        self.assertNotIn('updated_at', http.call_args.args[1]['filters'])
 
     def test_system_allegiance_prefilter_retains_controller_verification(self):
         for material, expected in [('improvised', ['Alliance', 'Independent']),

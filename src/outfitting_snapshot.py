@@ -191,12 +191,22 @@ def search(criteria, want=50, max_pages=25, stop=None, progress=None, refresh=Fa
     if type(want) is not int or want < 1 or type(max_pages) is not int or max_pages < 1:
         raise ValueError('结果数和页数必须大于零')
     with LOCK:
-        snapshot = None if refresh else read()
+        previous_catalog = None
+        if refresh:
+            try:
+                previous = read()
+                previous_catalog = previous.get('catalog') if previous else None
+            except (ValueError, OSError, TypeError):
+                pass  # Invalid old data cannot prevent an explicit rebuild.
+            snapshot = None
+        else:
+            snapshot = read()
         if snapshot is None:
             catalogue.check_stop(stop)
             # Load a fixed catalogue once; do not change it during subsequent
             # local filtering, even if another window installs an update.
-            catalog = catalogue.prepare(catalogue.load(stop, progress, include_special=True))
+            catalog = catalogue.prepare(catalogue.load(stop, progress, include_special=True,
+                                                        previous_catalog=previous_catalog))
             base = tool.build_criteria(DISCOVERY_REFERENCE, DISCOVERY_RADIUS)
             if progress:
                 progress('正在建立最宽松库存快照…')
