@@ -83,7 +83,10 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(response['interface_version'], '1')
         self.assertEqual(response['application_version'], agent_cli.app_metadata.PROJECT_VERSION)
         names = [item['name'] for item in response['operations']]
-        self.assertEqual(len(names), 16)
+        self.assertEqual(len(names), 19)
+        self.assertIn('search_technology_brokers', names)
+        self.assertIn('search_material_traders', names)
+        self.assertIn('refresh_material_traders', names)
         self.assertEqual(names, sorted(names))
         self.assertIn('read_current_system', names)
         offline = {item['name'] for item in response['operations'] if not item['network']}
@@ -154,6 +157,38 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(response['coverage']['scanned'], 42)
         self.assertTrue(response['coverage']['complete'])
         self.assertEqual(response['kind'], 'systems')
+
+    def test_material_traders_project_fields_and_truncate(self):
+        rows = [dict(name=kind + ' Port', material_trader=kind, distance=index)
+                for index, kind in enumerate(('Raw', 'Manufactured', 'Encoded'))]
+        snapshot = dict(saved=3)
+        data = dict(reference='Sol', corrected=False, rows=rows, metadata=snapshot)
+        with patch.object(agent_cli.material_traders, 'search', return_value=data) as search:
+            response = run('search_material_traders', dict(reference='Sol'),
+                           limits=dict(return_rows=1, fields=['name', 'missing']))
+        search.assert_called_once_with('Sol', 200)
+        self.assertEqual(response['status'], 'ok')
+        self.assertEqual(response['results'], [dict(name='Raw Port', missing=None)])
+        self.assertEqual(response['coverage']['returned'], 1)
+        self.assertTrue(response['coverage']['truncated'])
+        self.assertTrue(response['coverage']['complete'])
+        self.assertEqual(response['coverage']['snapshot'], snapshot)
+        self.assertEqual(len(data['rows']), 3)
+        self.assertIn('material_trader', data['rows'][0])
+
+    def test_material_traders_without_truncation(self):
+        rows = [dict(name=kind + ' Port', material_trader=kind)
+                for kind in ('Raw', 'Manufactured', 'Encoded')]
+        for source_rows in (rows, []):
+            with self.subTest(rows=len(source_rows)), \
+                    patch.object(agent_cli.material_traders, 'search', return_value=dict(
+                        reference='Sol', corrected=False, rows=source_rows, metadata={})):
+                response = run('search_material_traders', dict(reference='Sol'),
+                               limits=dict(return_rows=3))
+            self.assertEqual(response['status'], 'ok')
+            self.assertEqual(response['results'], source_rows)
+            self.assertEqual(response['coverage']['returned'], len(source_rows))
+            self.assertFalse(response['coverage']['truncated'])
 
     def test_generic_search_reports_partial_on_page_limit(self):
         def partial_search(kind, conditions, *, notes=None, **kwargs):
@@ -275,16 +310,64 @@ class SearchAdapterTests(unittest.TestCase):
 
 
 class ToolAdapterTests(unittest.TestCase):
+    def test_pve_cli_defaults_and_explicit_overrides(self):
+        info = dict(complete=True, scanned=0, mode='missions', notes=[], errors=[])
+        seen = []
+        def search(criteria, stop=None):
+            seen.append(criteria)
+            return info, []
+        with patch('agent_cli.pve_tool.search', side_effect=search):
+            default = run('search_pve', dict(reference='Sol'))
+            explicit = run('search_pve', dict(reference='Sol', radius=0, min_factions=0,
+                                               min_federation=2, min_empire=1))
+        self.assertEqual(default['status'], 'ok')
+        self.assertEqual((seen[0].radius, seen[0].min_factions,
+                          seen[0].min_federation, seen[0].min_empire), (100, 5, 0, 0))
+        self.assertEqual((seen[1].radius, seen[1].min_factions,
+                          seen[1].min_federation, seen[1].min_empire), (0, 0, 2, 1))
+        self.assertEqual(default['criteria']['radius'], 100)
+        self.assertEqual(default['criteria']['min_factions'], 5)
+        self.assertEqual(explicit['criteria']['radius'], 0)
+
     def test_pve_complete_scan(self):
         info = dict(complete=True, scanned=7, mode='missions', confirmed_res=3,
                     inferred_res=1, hits=2, notes=['ok'], errors=[])
-        with patch('agent_cli.pve_tool.search', lambda criteria, stop=None: (info, [dict(source='A')])):
+        with patch('agent_cli.pve_tool.search', lambda criteria, stop=None: (info, [dict(source='A', site_evidence='res')])):
             response = run('search_pve', dict(reference='Sol', radius=30))
         self.assertEqual(response['status'], 'ok')
         self.assertTrue(response['coverage']['complete'])
         self.assertEqual(response['coverage']['confirmed_res'], 3)
-        self.assertEqual(response['results'], [dict(source='A')])
+        self.assertEqual(response['results'], [dict(source='A', site_evidence='res')])
         self.assertEqual(response['criteria']['reference'], 'Sol')
+
+    def test_pve_defaults_exclude_unknown_and_cnb(self):
+        rows = [dict(source='A', site_evidence='res'),
+                dict(source='B', site_evidence='rings'),
+                dict(source='C', site_evidence='unknown'),
+                dict(source='D', site_evidence='cnb')]
+        captured = []
+        def search(criteria, stop=None):
+            captured.append(criteria)
+            return dict(complete=True, scanned=4, mode='RES + Unknown', notes=[], errors=[]), rows
+        with patch('agent_cli.pve_tool.search', side_effect=search):
+            response = run('search_pve', dict(reference='Sol'))
+        self.assertFalse(captured[0].cnb_fallback)
+        self.assertEqual([row['source'] for row in response['results']], ['A', 'B'])
+        self.assertEqual(response['coverage']['unknown_excluded'], 1)
+        self.assertEqual(response['coverage']['hits'], 2)
+        self.assertEqual(response['status'], 'partial')
+
+    def test_pve_explicit_unknown_and_cnb_options(self):
+        rows = [dict(source='C', site_evidence='unknown'), dict(source='D', site_evidence='cnb')]
+        captured = []
+        def search(criteria, stop=None):
+            captured.append(criteria)
+            return dict(complete=True, scanned=2, mode='Unknown', notes=[], errors=[]), rows
+        with patch('agent_cli.pve_tool.search', side_effect=search):
+            response = run('search_pve', dict(reference='Sol', include_unknown=True, cnb_fallback=True))
+        self.assertTrue(captured[0].cnb_fallback)
+        self.assertEqual(response['results'], rows)
+        self.assertEqual(response['status'], 'ok')
 
     def test_pve_stopped_is_cancelled(self):
         def stopped(criteria, stop=None):

@@ -12,7 +12,8 @@ TOOLS = Path(__file__).resolve().parents[1] / 'src' / 'agent_tools'
 NAMES = ('search_systems', 'search_stations', 'search_pve', 'search_hge',
          'search_engineer_shopping', 'search_full_outfitting', 'search_waypoint_route',
          'search_colonisation', 'search_rare_goods', 'search_midpoint',
-         'resolve_system', 'read_current_system', 'get_system_bgs')
+          'resolve_system', 'read_current_system', 'get_system_bgs',
+          'search_material_traders', 'refresh_material_traders', 'search_technology_brokers')
 
 
 def call(name, data=None, *args):

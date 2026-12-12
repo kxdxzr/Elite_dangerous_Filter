@@ -29,6 +29,7 @@ import filter_engine as eng
 import full_outfitting
 import hge_tool
 import journal_location
+import material_traders
 import module_spec_pairs
 import outfitting_snapshot
 import powerplay_tool
@@ -36,6 +37,7 @@ import pve_tool
 import rare_goods
 import runtime_paths
 import spansh_filter
+import technology_brokers
 import waypoint_route
 
 INTERFACE_VERSION = '1'
@@ -177,9 +179,12 @@ def _generic_search(kind, args):
     normalized = eng.normalize_conditions(kind, deepcopy(conditions))
     want = _limit(args, 'want', DEFAULT_RETURN_ROWS, 1, 10000)
     max_pages = _limit(args, 'max_pages', 25, 1, 1000)
+    page_size = _limit(args, 'page_size', 500, 1, 500)
     corrections, notes = [], []
     rows, total, scanned = eng.search(kind, normalized, want=want, max_pages=max_pages,
-                                      stop=args['stop'], corrections=corrections, notes=notes)
+                                      stop=args['stop'], corrections=corrections, notes=notes,
+                                      page_size=page_size,
+                                      http=lambda url, payload: eng._http_json(url, payload, compressed=True))
     results, truncated = _rows(rows, args['return_rows'], args['fields'])
     status, reason = _search_status(notes, _stopped(args))
     coverage = dict(complete=status == 'ok', reason=reason, scanned=scanned,
@@ -203,8 +208,26 @@ def _criteria_kwargs(criteria_class, args, skip=()):
 
 
 def _pve(args):
-    criteria = pve_tool.Criteria(**_criteria_kwargs(pve_tool.Criteria, args)).validate()
+    kwargs = _criteria_kwargs(pve_tool.Criteria, args)
+    kwargs.setdefault('radius', 100)
+    kwargs.setdefault('min_factions', 5)
+    kwargs.setdefault('cnb_fallback', False)
+    include_unknown = args.get('include_unknown', False)
+    if type(include_unknown) is not bool:
+        raise ValueError('include_unknown must be a boolean')
+    criteria = pve_tool.Criteria(**kwargs).validate()
     info, rows = pve_tool.search(criteria, stop=args['stop'])
+    unknown_excluded = 0
+    if not include_unknown:
+        retained = [row for row in rows if row.get('site_evidence') in
+                    (('res', 'rings', 'cnb') if criteria.cnb_fallback else ('res', 'rings'))]
+        unknown_excluded = sum(row.get('site_evidence') not in ('res', 'rings', 'cnb') for row in rows)
+        rows = retained
+        info['hits'] = len(rows)
+        if unknown_excluded:
+            info['complete'] = False
+            info.setdefault('notes', []).append(
+                f'{unknown_excluded} candidate(s) omitted because RES or ring evidence was not confirmed.')
     results, truncated = _rows(rows, args['return_rows'], args['fields'])
     stopped = _stopped(args)
     complete = bool(info.get('complete')) and not stopped
@@ -216,7 +239,7 @@ def _pve(args):
                 'Dataset scan incomplete (errors, stop or page limits); an empty result does not prove absence.'),
         scanned=info.get('scanned', 0), mode=info.get('mode'),
         confirmed_res=info.get('confirmed_res', 0), inferred_res=info.get('inferred_res', 0),
-        hits=info.get('hits'), detail_requests=info.get('detail_requests'),
+        hits=info.get('hits'), detail_requests=info.get('detail_requests'), unknown_excluded=unknown_excluded,
         returned=len(results), truncated=truncated)
     payload = dict(criteria=_clean(vars(criteria)), results=results)
     extras = dict(notes=info.get('notes', []), errors=info.get('errors', []))
@@ -273,7 +296,7 @@ def _hge(args):
     status = 'cancelled' if stopped and not complete else 'ok' if complete else 'partial'
     coverage = dict(
         complete=complete,
-        reason=('Complete candidate scan; faction states come from system records, not live signal spawns.'
+        reason=('Requested count reached or candidate scan exhausted; faction states are not live signal spawns.'
                 if complete else 'Stopped.' if status == 'cancelled' else
                 'Network interruption or page limit; verified rows retained; rerun for a fresh scan.'),
         scanned=result['scanned'], server_count=result['total'],
@@ -533,6 +556,47 @@ def _resolve_system(args):
         warnings=[f'Corrected {name!r} to {canonical!r}.'] if fixed else [])
 
 
+def _search_material_traders(args):
+    reference = str(args.get('reference', '')).strip()
+    if not reference:
+        raise ValueError('reference must be a non-empty system name')
+    radius = args.get('radius', 200)
+    if type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0:
+        raise ValueError('radius must be a positive number')
+    data = material_traders.search(reference, radius)
+    rows, truncated = _rows(data['rows'], args['return_rows'], args['fields'])
+    return dict(reference=data['reference'], corrected=data['corrected'], results=rows), 'ok', dict(
+        complete=True, source='local Spansh station snapshot', snapshot=data['metadata'],
+        returned=len(rows), truncated=truncated), dict(notes=[
+            'Per type, prefer arrival within 5000 ls unless it adds over 100 ly compared with the nearest farther station; '
+            'unknown arrival distances are excluded. Station services may change.'])
+
+
+def _search_technology_brokers(args):
+    reference = args.get('reference')
+    if not isinstance(reference, str) or not reference.strip():
+        raise ValueError('reference must be a non-empty system name')
+    radius = args.get('radius')
+    if radius is not None and (type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0):
+        raise ValueError('radius must be a positive number')
+    data = technology_brokers.search(reference.strip(), radius)
+    meta = data['metadata']
+    complete = all(meta.get('coverage', {}).get(kind) is True for kind in technology_brokers.KINDS)
+    rows, truncated = _rows(data['rows'], args['return_rows'], args['fields'])
+    return dict(reference=data['reference'], corrected=data['corrected'], results=rows), (
+        'ok' if complete else 'partial'), dict(
+        complete=complete, source='local technology broker snapshot', snapshot=meta,
+        returned=len(rows), truncated=truncated), dict(notes=[
+            'Nearest eligible station per category in the local directory, not guaranteed live; '
+            'prefer arrival within 5000 ls unless it costs over 100 ly extra.',
+            'The fixed rescue-ship directory is assumed complete, not independently verified or live.'])
+
+
+def _refresh_material_traders(args):
+    metadata = material_traders.refresh(stop=args['stop'])
+    return dict(snapshot=metadata), 'ok', dict(complete=True, source='Spansh'), {}
+
+
 def _read_current_system(args):
     directory = args.get('directory') or journal_location.default_directory()
     location = journal_location.read_current_system(directory)
@@ -570,6 +634,16 @@ def _describe(args):
 
 
 OPERATIONS = {
+    'search_technology_brokers': dict(description='Find ordinary and special technology brokers from a local directory.',
+        schema=dict(reference=dict(type='string', required=True),
+                    radius=dict(type='optional positive number in ly', required=False)),
+        run=_search_technology_brokers),
+    'search_material_traders': dict(description='Find nearest material traders from the local station snapshot.',
+        schema=dict(reference=dict(type='string', required=True),
+                    radius=dict(type='positive number; default 200 ly', required=False)),
+        run=_search_material_traders),
+    'refresh_material_traders': dict(description='Explicitly rebuild local material trader snapshot from Spansh.',
+        schema={}, run=_refresh_material_traders),
     'capabilities': dict(description='Protocol version, application version, operations and limits.',
                          schema={}, run=_capabilities, network=False),
     'describe': dict(description='Input schema and semantics of one operation.',
@@ -587,29 +661,32 @@ OPERATIONS = {
     'search_systems': dict(description='Filter star systems by field/distance/system-details conditions.',
                            schema=dict(conditions=dict(type='array of condition objects, non-empty', required=True),
                                        want=dict(type='int 1-10000', required=False),
+                                       page_size=dict(type='int 1-500; default 500', required=False),
                                        max_pages=dict(type='int 1-1000', required=False)),
                            run=_search_systems),
     'search_stations': dict(description='Filter stations by field/distance/ring conditions; '
                                        'same-station equipment via modules conditions.',
                             schema=dict(conditions=dict(type='array of condition objects, non-empty', required=True),
                                         want=dict(type='int 1-10000', required=False),
+                                        page_size=dict(type='int 1-500; default 500', required=False),
                                         max_pages=dict(type='int 1-1000', required=False)),
                             run=_search_stations),
     'search_pve': dict(description='Pirate-mission RES/CNB candidates from EDTools-derived data '
                                   'with optional BGS/Power filters.',
                        schema=dict(reference=dict(type='string', required=True),
-                                   radius=dict(type='number >= 0; 0 means unlimited', required=False),
+                                   radius=dict(type='number >= 0; default 100 ly; 0 means unlimited', required=False),
                                    search_mode=dict(type='missions|res_systems|expanded', required=False),
-                                   min_factions=dict(type='int 0-8', required=False),
-                                   min_federation=dict(type='int 0-8', required=False),
-                                   min_empire=dict(type='int 0-8', required=False),
+                                   min_factions=dict(type='int 0-8; default 5', required=False),
+                                   min_federation=dict(type='int 0-8; default 0 (unrestricted)', required=False),
+                                   min_empire=dict(type='int 0-8; default 0 (unrestricted)', required=False),
                                    source_faction=dict(type='string', required=False),
                                    source_controller=dict(type='string', required=False),
                                    target_controller=dict(type='string', required=False),
                                    power=dict(type='string', required=False),
                                    power_scope=dict(type='source|target|both', required=False),
                                    prefer_low=dict(type='bool', required=False),
-                                   cnb_fallback=dict(type='bool', required=False),
+                                   cnb_fallback=dict(type='bool; default false', required=False),
+                                   include_unknown=dict(type='bool; default false', required=False),
                                    source_pad=dict(type='S|M|L or omitted', required=False),
                                    source_station_max_ls=dict(type='number >= 0 or omitted', required=False),
                                    target_ring_max_ls=dict(type='number >= 0 or omitted', required=False),

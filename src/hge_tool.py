@@ -10,6 +10,8 @@ import math
 import time
 
 import filter_engine as eng
+import hge_cache
+import system_snapshot
 
 
 RULES = {
@@ -195,7 +197,8 @@ def find_manufactured_trader(system, *, max_pages=25, stop=None, page_size=100):
 
 
 def _search_once(criteria, *, stop=None, progress=None, now=None, population_upper=None, radius_lower=None,
-                 trace=None, on_results=None, search_want=None, exclude_keys=None):
+                 trace=None, on_results=None, search_want=None, exclude_keys=None,
+                 exclude_exact_population=None, share_snapshots=False):
     conditions = [dict(type='distance', ref_system=criteria.reference.strip(),
                        min_ly=radius_lower, max_ly=float(criteria.radius), mode='inside')]
     minimum = POPULATION_OPTIONS[criteria.population]
@@ -226,6 +229,7 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
                 'value': [lower.strftime('%Y-%m-%dT%H:%M:%SZ'),
                           upper.strftime('%Y-%m-%dT%H:%M:%SZ')]}
         started = time.monotonic()
+        fetched_at = time.time()
         if trace:
             trace('request_start', page=payload.get('page'), page_size=payload.get('size'))
         try:
@@ -236,6 +240,12 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
                       seconds=round(time.monotonic() - started, 3),
                       exception_type=type(exc).__name__)
             raise
+        if share_snapshots and isinstance(response, dict) and isinstance(response.get('results'), list):
+            try:
+                system_snapshot.save(response['results'], 'systems/search', fetched_at)
+            except Exception:
+                if trace:
+                    trace('cache_error', phase='system_snapshot_save')
         if trace:
             trace('request_finish', page=payload.get('page'),
                   seconds=round(time.monotonic() - started, 3),
@@ -246,6 +256,8 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
 
     def verify(row):
         if exclude_keys and _system_key(row) in exclude_keys:
+            return False
+        if exclude_exact_population is not None and row.get('population') == exclude_exact_population:
             return False
         evidence = candidate(row, criteria, now)
         if evidence is None:
@@ -334,9 +346,10 @@ def _exhausted(result):
             and '候选分页已取完' in result.get('notes', ()))
 
 
-def search(criteria, *, stop=None, progress=None, now=None,
+def _search_uncached(criteria, *, stop=None, progress=None, now=None,
            fallback_radius=FALLBACK_RADIUS, fallback_population=FALLBACK_POPULATION,
-           fallback_from_radius=DEFAULT_RADIUS, trace=None, on_results=None):
+           fallback_from_radius=DEFAULT_RADIUS, trace=None, on_results=None, exclude_keys=None,
+           before_low=None, share_snapshots=False):
     criteria.validate()
     if fallback_radius is not None:
         if (isinstance(fallback_radius, bool) or not math.isfinite(float(fallback_radius))
@@ -358,6 +371,8 @@ def search(criteria, *, stop=None, progress=None, now=None,
     if trace:
         trace('stage_start', radius=criteria.radius, population_min=POPULATION_OPTIONS[criteria.population])
     primary = _search_once(criteria, stop=stop, progress=progress, now=now,
+                           **({'share_snapshots': True} if share_snapshots else {}),
+                           **({'exclude_keys': exclude_keys} if exclude_keys else {}),
                            **({'on_results': emit} if on_results else {}),
                            **({'trace': trace} if trace else {}))
     if trace:
@@ -395,17 +410,52 @@ def search(criteria, *, stop=None, progress=None, now=None,
     if not stages:
         return primary
 
+    # Defer the boundary only if a later low-population stage will search it.
+    # A fallback ending at "at least 100 million" must include it here.
+    defer_population_boundary = before_low is not None and any(
+        POPULATION_OPTIONS[stage.population] is not None
+        and POPULATION_OPTIONS[stage.population] < 100_000_000 for stage in stages)
     combined, stage_info, applied_notes = primary, [], []
     covered, previous = _exhausted(primary), criteria
+    low_checked = False
     for stage, note in zip(stages, stage_notes):
         if not _short(combined, criteria, stop):
             break
         eng._report(progress, note + '…')
         previous_min = POPULATION_OPTIONS[previous.population]
         current_min = POPULATION_OPTIONS[stage.population]
+        if (before_low is not None and not low_checked and current_min is not None
+                and current_min < 100_000_000):
+            if not covered:
+                combined['paused'] = True
+                combined['notes'].append('高人口候选尚未完整搜索，未使用低人口缓存')
+                break
+            low_checked = True
+            cached = before_low(stage, criteria.want - len(combined['rows']),
+                                {_system_key(row) for row in combined['rows']} | (exclude_keys or set()))
+            if cached:
+                combined['criteria'] = replace(stage, population=fallback_population)
+                applied_notes.append(note)
+            for row in cached:
+                if len(combined['rows']) >= criteria.want:
+                    break
+                if _system_key(row) not in {_system_key(item) for item in combined['rows']}:
+                    combined['rows'].append(row)
+                    combined['scanned'] += 1
+                    if on_results:
+                        emit([row])
+            if len(combined['rows']) >= criteria.want:
+                combined['notes'].append('已达到所需结果数，缓存候选已在线核验')
+                break
+            if stop is not None and stop.is_set():
+                combined['stopped'] = True
+                break
         upper = (previous_min if covered and float(previous.radius) == float(stage.radius)
                  and previous_min is not None and current_min is not None
                  and current_min < previous_min else None)
+        if defer_population_boundary and upper == 100_000_000:
+            # Population is an integer; retain exactly 100 million in the low tier.
+            upper += 1
         radius_lower = (max(0.0, float(previous.radius) - 0.001)
                         if covered and previous.population == stage.population
                         and float(previous.radius) < float(stage.radius) else None)
@@ -413,9 +463,12 @@ def search(criteria, *, stop=None, progress=None, now=None,
             if trace:
                 trace('stage_start', radius=stage.radius, population_min=current_min, population_upper=upper)
             extra = _search_once(stage, stop=stop, progress=progress, now=now,
+                                 **({'share_snapshots': True} if share_snapshots else {}),
                                  population_upper=upper,
                                  search_want=criteria.want - len(combined['rows']),
-                                 exclude_keys={_system_key(row) for row in combined['rows']},
+                                 exclude_keys={_system_key(row) for row in combined['rows']} | (exclude_keys or set()),
+                                  **({'exclude_exact_population': 100_000_000}
+                                     if defer_population_boundary and current_min == 100_000_000 else {}),
                                  **({'radius_lower': radius_lower} if radius_lower is not None else {}),
                                  **({'on_results': emit} if on_results else {}),
                                  **({'trace': trace} if trace else {}))
@@ -454,3 +507,211 @@ def search(criteria, *, stop=None, progress=None, now=None,
                 notes.append(note)
         combined['notes'] = notes
     return combined
+
+
+def search(criteria, *, stop=None, progress=None, now=None,
+           fallback_radius=FALLBACK_RADIUS, fallback_population=FALLBACK_POPULATION,
+           fallback_from_radius=DEFAULT_RADIUS, trace=None, on_results=None, use_cache=True):
+    """Try recent high-population identities first, but always verify online."""
+    criteria.validate()
+    if fallback_radius is not None and (
+            isinstance(fallback_radius, bool) or not math.isfinite(float(fallback_radius))
+            or float(fallback_radius) <= 0):
+        raise ValueError('回退搜索半径必须大于零')
+    if fallback_population is not None and (
+            not isinstance(fallback_population, str) or fallback_population not in POPULATION_OPTIONS):
+        raise ValueError('请选择有效的人口回退档位')
+    now = now or datetime.now(timezone.utc)
+    cached_rows = []
+    if use_cache:
+        try:
+            cached_rows = hge_cache.load(criteria.material, now)
+        except Exception:
+            if trace:
+                trace('cache_error', phase='load')
+    hits = []
+    ref_coords = None
+    if cached_rows and not (stop and stop.is_set()):
+        try:
+            _, ref_coords, _ = eng.resolve_ref(criteria.reference.strip())
+        except Exception:
+            ref_coords = None
+        if ref_coords is not None:
+            max_radius = float(criteria.radius)
+            if (fallback_radius is not None and max_radius == float(fallback_from_radius)
+                    and float(fallback_radius) > max_radius):
+                max_radius = float(fallback_radius)
+            minimum = POPULATION_OPTIONS[criteria.population]
+            if (criteria.population == DEFAULT_POPULATION and fallback_population is not None):
+                minimum = POPULATION_OPTIONS[fallback_population]
+            def cache_order(row):
+                coords = eng.result_coords('systems', row)
+                if coords is None or not all(math.isfinite(v) for v in coords):
+                    return (float('inf'), float('inf'))
+                pop = row.get('population')
+                if type(pop) not in (int, float) or not math.isfinite(pop):
+                    return (float('inf'), float('inf'))
+                band = next((i for i, n in enumerate((10_000_000_000, 1_000_000_000,
+                                                       100_000_001, 10_000_000,
+                                                       1_000_000)) if pop >= n), 5)
+                return band, eng.dist3(ref_coords, coords)
+            seen = set()
+            for item in sorted(cached_rows, key=cache_order):
+                if stop and stop.is_set():
+                    break
+                cached_population = item.get('population')
+                if (type(cached_population) not in (int, float)
+                        or not math.isfinite(cached_population)
+                        or cached_population <= 100_000_000):
+                    continue
+                if cache_order(item)[1] > max_radius:
+                    continue
+                ident = item.get('id64')
+                if type(ident) is not int or ident in seen:
+                    continue
+                seen.add(ident)
+                try:
+                    fetched_at = time.time()
+                    response = eng._http_json(f'{eng.SPansh_BASE}/system/{ident}', compressed=True)
+                    row = response.get('record') if isinstance(response, dict) else None
+                    if not isinstance(row, dict) or row.get('id64') != ident:
+                        continue
+                    try:
+                        system_snapshot.save([row], 'system/id64', fetched_at)
+                    except Exception:
+                        if trace:
+                            trace('cache_error', phase='system_snapshot_save')
+                    coords = eng.result_coords('systems', row)
+                    pop = row.get('population')
+                    if coords is None or not all(math.isfinite(v) for v in coords):
+                        continue
+                    distance = eng.dist3(ref_coords, coords)
+                    check = replace(criteria, population='人口大于 0')
+                    evidence = candidate(row, check, now)
+                    cache_evidence = candidate(row, replace(check, freshness='近 24 小时'), now)
+                    if (type(pop) in (int, float) and math.isfinite(pop)
+                            and (pop <= 0 or candidate(row, replace(check, freshness='不限'), now) is None)):
+                        try:
+                            hge_cache.remove(ident, criteria.material)
+                        except Exception:
+                            if trace:
+                                trace('cache_error', phase='remove')
+                    eligible = (type(pop) in (int, float) and math.isfinite(pop)
+                                and pop > 100_000_000 and (minimum is None or pop >= minimum)
+                                and distance <= max_radius and evidence is not None and cache_evidence is not None
+                                and not eng.is_excluded_system('systems', row))
+                    if not eligible:
+                        # A mismatch with the caller's radius, population or tighter
+                        # freshness is not proof that the cached material is invalid.
+                        continue
+                    if criteria.require_manufactured_trader:
+                        trader = find_manufactured_trader(row, max_pages=criteria.max_pages, stop=stop)
+                        if trader is None:
+                            continue
+                        evidence['manufactured_trader'] = trader
+                    row['_hge'] = evidence
+                    row['distance'] = distance
+                    row['_distances'] = {criteria.reference: round(distance, 2)}
+                    hits.append(row)
+                except Exception:
+                    if trace:
+                        trace('cache_error', phase='verify')
+                    continue
+                if on_results:
+                    on_results([row])
+                if len(hits) >= criteria.want:
+                    break
+    def before_low(stage, needed, excluded):
+        if ref_coords is None:
+            return []
+        candidates = []
+        minimum = POPULATION_OPTIONS.get(fallback_population)
+        seen = set()
+        for item in sorted(cached_rows, key=cache_order):
+            if stop and stop.is_set():
+                break
+            pop = item.get('population')
+            ident = item.get('id64')
+            if (type(pop) not in (int, float) or not 0 < pop <= 100_000_000
+                    or type(ident) is not int or ident in seen or ('id64', ident) in excluded
+                    or cache_order(item)[1] > float(stage.radius)):
+                continue
+            seen.add(ident)
+            try:
+                fetched_at = time.time()
+                response = eng._http_json(f'{eng.SPansh_BASE}/system/{ident}', compressed=True)
+                row = response.get('record') if isinstance(response, dict) else None
+                if not isinstance(row, dict) or row.get('id64') != ident:
+                    continue
+                try:
+                    system_snapshot.save([row], 'system/id64', fetched_at)
+                except Exception:
+                    if trace:
+                        trace('cache_error', phase='system_snapshot_save')
+                pop = row.get('population')
+                coords = eng.result_coords('systems', row)
+                if (type(pop) not in (int, float) or not math.isfinite(pop)
+                        or not 0 < pop <= 100_000_000 or (minimum is not None and pop < minimum)
+                        or coords is None or not all(math.isfinite(v) for v in coords)):
+                    continue
+                distance = eng.dist3(ref_coords, coords)
+                check = replace(criteria, population='人口大于 0')
+                evidence = candidate(row, check, now)
+                cache_evidence = candidate(row, replace(check, freshness='近 24 小时'), now)
+                if cache_evidence is None:
+                    if candidate(row, replace(check, freshness='不限'), now) is None:
+                        hge_cache.remove(ident, criteria.material)
+                    continue
+                if distance > float(stage.radius) or evidence is None or eng.is_excluded_system('systems', row):
+                    continue
+                if criteria.require_manufactured_trader:
+                    trader = find_manufactured_trader(row, max_pages=criteria.max_pages, stop=stop)
+                    if trader is None:
+                        continue
+                    evidence['manufactured_trader'] = trader
+                row['_hge'] = evidence
+                row['distance'] = distance
+                row['_distances'] = {criteria.reference: round(distance, 2)}
+                candidates.append(row)
+                excluded.add(('id64', ident))
+                if len(candidates) >= needed:
+                    break
+            except Exception:
+                if trace:
+                    trace('cache_error', phase='verify')
+        return candidates
+    if len(hits) >= criteria.want:
+        result = dict(rows=hits, total=len(hits), scanned=len(hits),
+                      notes=['已达到所需结果数', '缓存候选已在线核验'],
+                      fetched_at=now.isoformat(), criteria=criteria, paused=False,
+                      error='', stopped=False)
+    elif stop and stop.is_set():
+        result = dict(rows=hits, total=len(hits), scanned=len(hits), notes=['搜索已停止'],
+                      fetched_at=now.isoformat(), criteria=criteria, paused=False,
+                      error='', stopped=True)
+    else:
+        remaining = replace(criteria, want=criteria.want - len(hits))
+        result = _search_uncached(remaining, stop=stop, progress=progress, now=now,
+                                  fallback_radius=fallback_radius,
+                                  fallback_population=fallback_population,
+                                  fallback_from_radius=fallback_from_radius, trace=trace,
+                                  on_results=on_results,
+                                  exclude_keys={_system_key(row) for row in hits},
+                                  before_low=before_low if use_cache else None,
+                                  **({'share_snapshots': True} if use_cache else {}))
+        result['rows'] = hits + result['rows']
+        result['scanned'] += len(hits)
+        if hits:
+            result['notes'].append('缓存候选已在线核验，结果优先于常规搜索')
+            result['criteria'] = replace(result['criteria'], want=criteria.want)
+            if result.get('fallback'):
+                result['fallback']['requested_want'] = criteria.want
+    if use_cache:
+        try:
+            hge_cache.save(result['rows'], now, RULES, candidate,
+                           lambda material: replace(criteria, material=material, freshness='近 24 小时',
+                                                    population='人口大于 0'))
+        except Exception:
+            if trace:
+                trace('cache_error', phase='save')
+    return result

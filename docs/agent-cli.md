@@ -4,7 +4,7 @@
 
 For the detailed Chinese integration and operation reference, see [agent-cli-reference-zh-CN.md](agent-cli-reference-zh-CN.md). Use `describe` and `options` as the runtime source of truth for the installed version.
 
-Development source only; existing release executables are unchanged.
+Available in the v0.1.5 `EliteDangerousFilter-CLI.zip` release asset. Extract it and run the scripts with Python 3.10+; the separate GUI executable is not a CLI executable.
 
 The individual scripts in `src/agent_tools/` expose the GUI's search core as one-shot JSON tools. Choose the script by task, for example `search_pve.py`, `search_hge.py`, or `read_current_system.py`. Each accepts its argument object on stdin and prints one JSON response. Run a script with `--describe` to inspect its arguments. The shared implementation and the optional compatibility dispatcher `agent_cli.py` are also in that folder; no GUI or Tk import is required.
 
@@ -65,7 +65,7 @@ Machine-readable keys and error codes are English; human-facing `notes` follow t
 
 详细接入、逐操作参数和故障排查见 [Agent CLI 完整参考](agent-cli-reference-zh-CN.md)。实际安装版本的参数和枚举请以 `describe`、`options` 为准。
 
-仅在开发源码中；已发布 EXE 未被替换。
+已随 v0.1.5 的 `EliteDangerousFilter-CLI.zip` 附件提供。解压后使用 Python 3.10 及以上运行脚本；独立 GUI EXE 不是 CLI 可执行程序。
 
 `src/agent_tools/` 按功能提供独立的一次性 JSON 入口，如 `search_pve.py`、`search_hge.py`、`read_current_system.py`。stdin 直接传该功能的参数对象，stdout 返回统一 JSON；用 `--describe` 查看参数。公共代码与兼容用的 `agent_cli.py` 分发器也在该子目录，不导入 GUI/Tk。
 

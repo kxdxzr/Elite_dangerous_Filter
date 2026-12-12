@@ -2,7 +2,7 @@
 
 English · [简体中文](README_zh-CN.md) · [Releases](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
-> **Prerelease: [v0.1.5-beta.5](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta.5)** — bug fixes across weapon-mount filtering, HGE fallback reporting, midpoint cancellation, catalogue rollback, atomic cache writes, GUI lifecycle and PyInstaller hidden imports. [Notes and limitations](docs/releases/v0.1.5-beta.5.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5-beta.5/EliteDangerousFilter.exe). Latest stable remains v0.1.4-r1.
+> **Stable release: [v0.1.5](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5)** — HGE candidates, headless JSON CLI, bundled material traders and technology brokers, Journal location, waypoint planning and verified EXE updates. [Notes and limitations](docs/releases/v0.1.5.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [CLI package](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip).
 
 ![Elite Dangerous Filter: combine filters, plan equipment shopping and find your next destination](docs/social-preview.png)
 
@@ -12,11 +12,11 @@ Combine distance and planet filters, find a station for your equipment list, or 
 
 ## Download and quick start
 
-v0.1.5-beta adds [GitHub Release detection and confirmed automatic EXE replacement](docs/release-updates.md). Windows builds download and verify SHA256, then save conditions, exit, replace and restart with an old-EXE backup. Source runs or missing verification metadata fall back to the release page. Not included in the published v0.1.4-r1; automatic checks do not offer beta updates.
+v0.1.5 includes [GitHub Release detection and confirmed automatic EXE replacement](docs/release-updates.md). Windows builds download and verify SHA256, then save conditions, exit, replace and restart with an old-EXE backup. Source runs or missing verification metadata fall back to the release page. Automatic checks do not offer beta updates.
 
-> **v0.1.4-r1 revision:** the previously built package includes search recovery, ring/star refinements and separate weapon mounts. **HGE and the later Copy engineer system button remain development-source additions, not part of this release.** Read the [release notes and validation limitations](docs/releases/v0.1.4-r1.md).
+Back up `%LOCALAPPDATA%\EliteDangerousFilter` and retain the previous executable before upgrading. HGE is included in this release; recorded candidates are not live signal guarantees. Material-trader and technology-broker queries are CLI operations, not new GUI windows.
 
-[**Download Windows x64 EXE v0.1.4-r1**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.4-r1/EliteDangerousFilter.exe) · [Release notes](docs/releases/v0.1.4-r1.md) · [Original v0.1.4](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.4) · [All releases and source packages](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+[**Download Windows x64 EXE v0.1.5**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [Python CLI package](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip) · [Release notes](docs/releases/v0.1.5.md) · [All releases and source packages](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
 1. Download `EliteDangerousFilter.exe`. No Python installation or API key required.
 2. Launch it: search systems/stations in the main window, or open a tool under **Extra tools**.

@@ -111,6 +111,10 @@ HGE 的 `hge_stage_start`／`finish` 记录半径和人口档，`hge_progress` �
 
 可选启动参数 `--stream-hge` 使用 JSON Lines：每个已核验的新候选立即输出一行 `{"event":"candidate","operation":"search_hge","request_id":...,"result":{...}}` 并刷新；跨回退阶段按星系去重，遵守 `limits.fields` 和 `limits.return_rows`。最后输出一行 `{"event":"final","response":{...}}`，其中 `response` 是原有完整结果信封，包含状态、覆盖与全部返回候选，可能与先前候选重复，调用方应合并而非重复展示。默认不带参数仍只输出单个 JSON 信封。每行独立解析；中途没有 `final`（如进程被杀）必须视为未完成，不可把候选当作完整结果。候选仍不是实时 HGE 保证。标准输出仅协议数据，诊断在标准错误；输入仍为一个 JSON 请求，stdin 需结束。`--stream-hge` 下忽略 `--pretty`。
 
+HGE 使用本地 SQLite 候选索引 `hge_candidates_v1.sqlite3`（源码默认 `cache/`；`ELITE_FILTER_DATA_DIR` 覆盖时使用该目录）。保存正人口、按具体材料核验匹配、星系记录更新时间不超过 24 小时的最终候选身份和坐标；超过 24 小时的记录不用于 HGE 查询，但不会仅因过期删除。默认分档搜索先核验人口大于 1 亿的缓存，然后搜索高人口线上档位；确认高人口档查完且目标未满时，再核验低人口缓存，不足则继续低人口线上搜索。候选均通过 Spansh 重新获取和核验，不直接返回缓存状态；失效候选不返回，网络核验失败不视为有效。累计达到目标就停止，否则用常规搜索补足并去重。缓存优先可能改变同组人口档／距离顺序，也不代表范围已全部扫描。各调用若使用不同数据目录则不共享缓存。
+
+可单独设置 `ELITE_FILTER_HGE_CACHE_DIR` 指向持久目录，使 HGE 候选索引及同库中的星系共享快照在不同 `ELITE_FILTER_DATA_DIR` 间共享，不改变其他文件的隔离。HGE 和 PvE 保存已有 Spansh 响应中的星系基本信息及完整派系列表，不为填库增加网络请求；同名快照只保留最新一次，过期不删除。PvE 使用前核对完整性，按抓取时间判断 24 小时有效期；站点条件仍需站点详情，不从精简快照推断。HGE 命中候选仍需联网核验。抓取时间与 Spansh 记录更新时间分别保存，快照不代表实时游戏状态。
+
 最简调用：
 
 ```powershell
@@ -138,7 +142,7 @@ HGE 的 `hge_stage_start`／`finish` 记录半径和人口档，`hge_progress` �
 
 ## 通用星系／站点搜索
 
-`search_systems` 和 `search_stations` 均接收非空 `conditions` 列表；条件按 AND 组合。可选 `want` 默认 200、1–10000；`max_pages` 默认 25、1–1000。字段列表分别用 `options` 的 `system_fields`、`station_fields` 发现。
+`search_systems` 和 `search_stations` 均接收非空 `conditions` 列表；条件按 AND 组合。可选 `want` 默认 200、1–10000；`max_pages` 默认 25、1–1000；`page_size` 默认 500、1–500，可在只需少量候选时减少单页传输。字段列表分别用 `options` 的 `system_fields`、`station_fields` 发现。
 
 ```json
 {"operation":"search_systems","arguments":{"conditions":[{"type":"distance","ref_system":"Sol","max_ly":50},{"type":"field","field":"population","op":">=","text":1000000}],"want":20}}
@@ -161,9 +165,27 @@ HGE 的 `hge_stage_start`／`finish` 记录半径和人口档，`hge_progress` �
 
 以下均可用同名 `src\agent_tools\<operation>.py` 和 `--describe` 调用；必要参数及常用选项如下。
 
+### `search_material_traders`／`refresh_material_traders`
+
+`search_material_traders` 接收 `{"reference":"Sol","radius":200}`，从随程序提供的材料商目录按原始、人造、编码各选一处；默认参考星系半径 200 ly，不需要首次下载目录。每类优先选到站距离不超过 5000 ls 的最近站；只有该站比最近的超过 5000 ls 的站多出**超过** 100 ly 时，才选后者。没有可比较的近站时，回退到最近的到站距离已知的超限站。先比较整个目录再应用半径，避免把范围外但只多飞少于 100 ly 的近站忽略；到站距离未知的站点始终排除。参考星系若不在目录中仍需联网解析坐标。目录记录采集时间，站点服务可能变化，不保证现场可用或覆盖 Spansh 之外的站点。
+
+维护者可用 `{}` 调用 `refresh_material_traders`，从 Spansh 分类别采集到 `data/material_traders.sqlite3`，仅全部页面和记录校验通过才替换该采集文件；它不会自动修改内置目录。`ELITE_FILTER_MATERIAL_TRADERS_DB` 可指定测试或维护时单独使用的目录文件。未启用自动更新。
+
+### `search_technology_brokers`
+
+输入 `{"reference":"Sol"}`，可选 `radius`（光年）；按 Human、Guardian、Sirius 和 Rescue 分类各返回一处符合 5000 ls／100 ly 规则的站点，默认不限半径。已建成的 `Dodec Starport` 按约定归入 Human，即使 Spansh 返回 Guardian；官方点名的五艘 Sirius 巨舰单列，不按 Spansh 的普通分类混入 Guardian。救援舰按固定名单约定视为完整，但未经独立全量核验，位置仅为采集时快照，不作实时跟踪；该假定记录在 `coverage.snapshot.coverage_assumptions` 中。数据库缺失时返回错误；查询结果和分组覆盖应查看 `coverage.snapshot.coverage`。
+
+与材料商相同，每类没有到站距离 ≤5000 ls 的候选时，回退到最近的到站距离已知的超限站，再应用可选半径；到站距离未知的站点始终排除。
+
+维护者可显式运行 `python src/build_technology_brokers.py` 采集候选文件；Dodec 数据使用距离分区绕开服务端计数上限。分页期间记录数变化或重复时保留已采集的记录，但将该类别覆盖标为不完整；无效响应、请求失败或无法绕开上限则终止采集，不自动发布。候选须另行校验后安装到 `assets/technology_brokers/default.sqlite3`；未启用自动刷新。
+
 ### `search_pve`
 
 `{"reference":"Sol","radius":50,"search_mode":"missions"}`。`radius: 0` 表示不限；`search_mode` 为 `missions`、`res_systems`、`expanded`。可设 `min_factions`、`min_federation`、`min_empire`（0–8）、`source_faction`、`source_controller`、`target_controller`、`power`、`power_scope`（`source`／`target`／`both`）、`prefer_low`、`cnb_fallback`、`source_pad`、`source_station_max_ls`、`target_ring_max_ls`、`site_type`（`any`／`confirmed`／`low`／`reg`／`high`／`haz`）。数据包括 EDTools 来源／目的候选与 Spansh 补充信息；`coverage.confirmed_res` 与 `inferred_res` 区分明确证据和星环推定，不是实时任务板。
+
+CLI 未指定时默认 `radius: 100`、`min_factions: 5`；`min_federation` 和 `min_empire` 默认均为 0，即不限定派系阵营。可显式传入其他值，包括 `min_factions: 0` 取消最低派系数。派系数量是根据来源星系的 Spansh 非无政府派系估计的潜在任务发布派系数，不保证实时任务板有相应数量的任务。
+
+默认仅返回明确 RES（`site_evidence: "res"`）或有星环推定 RES（`"rings"`）的目标；不默认回退 CNB，不把资料未知当作符合条件。被排除的未知条目数见 `coverage.unknown_excluded`，若有未知条目被排除则标记 `partial`，不能解释为确认没有更多合格地点。可显式设置 `cnb_fallback: true` 启用原有 CNB 回退，或 `include_unknown: true` 保留地点未知的候选。星环推定不保证现场存在 RES；GUI 不受这些 CLI 默认值影响。
 
 ### `search_engineer_shopping`
 

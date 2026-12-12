@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文 · [发行版本](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
-> **测试版：[v0.1.5-beta.5](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5-beta.5)** — 修复武器支架缺失校验、HGE 回退报错传递、中点检索取消、配件目录二次回滚、缓存原子写盘、GUI 线程与关闭生命周期及打包隐藏导入问题。[功能及限制](docs/releases/v0.1.5-beta.5.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5-beta.5/EliteDangerousFilter.exe)。最新正式版仍为 v0.1.4-r1。
+> **正式版：[v0.1.5](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5)** — HGE 候选、headless JSON CLI、内置材料商与科技商目录、Journal 位置、途经路线和校验式 EXE 更新。[功能及限制](docs/releases/v0.1.5.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [CLI 包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip)。
 
 ![Elite Dangerous Filter：组合条件筛选、装备采购与活动选址](docs/social-preview-zh.png)
 
@@ -12,11 +12,11 @@
 
 ## 下载与快速开始
 
-v0.1.5-beta 新增：[GitHub Release 检测与确认后自动替换更新](docs/release-updates.md)。Windows EXE 支持下载、SHA256 校验、保存条件后退出替换并重启，保留旧 EXE 备份；源码运行或缺少校验证据时改为打开发布页。不包含在已发布的 v0.1.4-r1 中；自动检查不提供 beta 更新。
+v0.1.5 包含：[GitHub Release 检测与确认后自动替换更新](docs/release-updates.md)。Windows EXE 支持下载、SHA256 校验、保存条件后退出替换并重启，保留旧 EXE 备份；源码运行或缺少校验证据时改为打开发布页。自动检查不提供 beta 更新。
 
-> **v0.1.4-r1 修订版：**使用此前已打包的版本，包含中断恢复、星环／恒星筛选调整和独立支架选择。**HGE 与后来新增的“复制工程师星系名”按钮仅留在开发源码，不属于本次发行。**请先阅读[修订说明及验证限制](docs/releases/v0.1.4-r1.md)。
+升级前请备份 `%LOCALAPPDATA%\EliteDangerousFilter` 并保留旧 EXE。本版已包含 HGE；候选来自记录，不保证实时信号。材料商与科技商查询为 CLI 功能，没有新增对应 GUI 窗口。
 
-[**下载 Windows x64 EXE v0.1.4-r1**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.4-r1/EliteDangerousFilter.exe) · [发布说明](docs/releases/v0.1.4-r1.md) · [原版 v0.1.4](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.4) · [全部版本与源码包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+[**下载 Windows x64 EXE v0.1.5**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [Python CLI 包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip) · [发布说明](docs/releases/v0.1.5.md) · [全部版本与源码包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
 1. 下载 `EliteDangerousFilter.exe`，无需安装 Python，无需 API key。
 2. 双击运行；主界面查询星系／空间站，其他工具在 **额外功能** 中打开。

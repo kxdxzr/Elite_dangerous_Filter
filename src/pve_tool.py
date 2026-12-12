@@ -23,6 +23,7 @@ import filter_engine as eng
 import pve_cache
 import pve_access
 import edtools_snapshot
+import system_snapshot
 
 # Explicit resource avoids Apache MultiViews negotiating pve.json vs pve.php.
 BASE = 'https://edtools.cc/pve.php'
@@ -304,15 +305,33 @@ def dataset_page(pairs, sites, reference, coordinates):
                 dataset_source='EDTools pve.json + res.json')
 
 
-def system_details(name, refresh=False):
-    return pve_cache.cached('system-access-v3:' + name.casefold(), lambda: _system_details(name), 300, refresh)[0]
+def system_details(name, refresh=False, require_stations=False):
+    ttl = 300 if require_stations else 24 * 60 * 60
+    if not refresh:
+        hit, value = pve_cache.peek('system-access-v3:' + name.casefold(), ttl)
+        if hit:
+            return value
+        if not require_stations:
+            try:
+                shared = system_snapshot.load(name, ttl)
+                if shared is not None:
+                    return _detail_fields(shared)
+            except Exception:
+                pass
+    return pve_cache.cached('system-access-v3:' + name.casefold(),
+                            lambda: _system_details(name), ttl, refresh)[0]
 
 
 def _system_details(name):
+    fetched_at = time.time()
     data = eng._http_json(eng.SPansh_BASE + '/systems/search', {
         'filters': {'name': {'value': name}}, 'size': 100, 'page': 0}, compressed=True)
     for row in data.get('results') or []:
         if str(row.get('name', '')).casefold() == name.casefold():
+            try:
+                system_snapshot.save([row], 'systems/search', fetched_at)
+            except Exception:
+                pass
             return _detail_fields(row)
     raise ValueError(f'No exact Spansh system record for {name!r}; control data is unknown.')
 
@@ -651,7 +670,8 @@ def search(criteria, *, page=None, page_loader=fetch_page, details_loader=system
     info['detail_requests'] = 0
 
     def load(name):
-        return system_details(name, refresh=refresh) if details_loader is system_details else details_loader(name)
+        return (system_details(name, refresh=refresh, require_stations=station_filter)
+                if details_loader is system_details else details_loader(name))
 
     def prefetch(names, pool):
         """Only a small current batch, deduplicated against this query's cache."""

@@ -22,6 +22,15 @@ def system(allegiance='Federation', state='Election', **changes):
 
 
 class HgeToolTests(unittest.TestCase):
+    def setUp(self):
+        # Existing engine tests exercise the uncached path independently.
+        load = patch.object(tool.hge_cache, 'load', return_value=[])
+        save = patch.object(tool.hge_cache, 'save')
+        load.start()
+        save.start()
+        self.addCleanup(load.stop)
+        self.addCleanup(save.stop)
+
     def test_every_user_rule_and_all_materials(self):
         for key, (materials, allegiances, states) in tool.RULES.items():
             for allegiance in allegiances:
@@ -146,7 +155,7 @@ class HgeToolTests(unittest.TestCase):
                         fetched_at=NOW.isoformat(), criteria=criteria,
                         paused=False, error='', stopped=False)
         with patch.object(tool, '_search_once', side_effect=once):
-            tool.search(tool.Criteria(want=1), now=NOW, fallback_radius=None)
+            tool.search(tool.Criteria(want=1), now=NOW, fallback_radius=None, use_cache=False)
         self.assertEqual(calls, [('至少 100 亿', None), ('至少 10 亿', 10_000_000_000),
                                  ('至少 1 亿', 1_000_000_000), ('至少 1000 万', 100_000_000),
                                  ('至少 100 万', 10_000_000)])
@@ -225,7 +234,7 @@ class HgeToolTests(unittest.TestCase):
                             fetched_at=NOW.isoformat(), criteria=criteria,
                             paused=False, error='', stopped=False)
             with self.subTest(note=note, total=total), patch.object(tool, '_search_once', side_effect=once):
-                tool.search(tool.Criteria(want=1), now=NOW, fallback_radius=None)
+                tool.search(tool.Criteria(want=1), now=NOW, fallback_radius=None, use_cache=False)
                 self.assertEqual(calls, [None] * 5)
 
     def test_population_band_excludes_upper_boundary_locally(self):
