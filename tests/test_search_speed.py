@@ -7,9 +7,49 @@ from unittest.mock import patch
 import colonisation_tool as colony
 import filter_engine as eng
 import pve_cache
+import pve_access
 
 
 class SearchSpeedTests(unittest.TestCase):
+    def test_colony_and_pve_share_complete_bodies_across_memory_resets(self):
+        def fetch(url, payload, **kwargs):
+            names = payload['filters']['system_name']['value']
+            return dict(count=len(names), results=[
+                dict(system_name=name, name=name + ' 1', rings=[{}], distance_to_arrival=42)
+                for name in names])
+
+        self.addCleanup(pve_cache.clear_memory)
+        pve_cache.clear_memory()
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(pve_cache, 'data_file', side_effect=lambda name: str(Path(folder) / name)), \
+                patch.object(eng, '_http_json', side_effect=fetch) as http:
+            colony.load_bodies(['A', 'B'])
+            pve_cache.clear_memory()
+            rings = pve_access.ring_distances(['B', 'C'])
+            self.assertEqual(rings['b']['distance'], 42)
+            self.assertEqual(http.call_args.args[1]['filters']['system_name']['value'], ['C'])
+            pve_cache.clear_memory()
+            self.assertEqual(colony.load_bodies(['C'])['c'][0]['name'], 'C 1')
+            self.assertEqual(http.call_count, 2)
+            pve_access.ring_distances(['C'], refresh=True)
+            self.assertEqual(http.call_count, 3)
+
+    def test_incomplete_or_cancelled_batch_cannot_publish_absence(self):
+        stop = threading.Event()
+
+        def cancel(*args, **kwargs):
+            stop.set()
+            return dict(count=0, results=[])
+
+        with patch.object(pve_cache, 'put') as publish:
+            with patch.object(eng, '_http_json', return_value=dict(count=2, results=[])):
+                with self.assertRaises(ValueError):
+                    pve_access.ring_distances(['A'], refresh=True)
+            with patch.object(eng, '_http_json', side_effect=cancel):
+                with self.assertRaises(InterruptedError):
+                    colony.confirm_station_absence(['A'], refresh=True, stop=stop)
+            publish.assert_not_called()
+
     def test_repacking_cached_batch_preserves_original_freshness(self):
         with patch.object(pve_cache, 'peek', return_value=(False, None)), \
                 patch.object(pve_cache, 'cached', return_value=({'a': []}, dict(fetched_at=123, hit=True))), \
@@ -42,7 +82,7 @@ class SearchSpeedTests(unittest.TestCase):
     def test_failed_partial_batch_is_not_published_as_complete(self):
         with patch.object(pve_cache, 'peek', return_value=(False, None)), \
                 patch.object(pve_cache, 'put') as save, \
-                patch.object(colony, '_load_bodies_batch', return_value={'a': []}):
+                patch('spansh_records.detail_batch', return_value={'a': []}):
             with self.assertRaises(ValueError):
                 colony.load_bodies(['A', 'B'])
             save.assert_not_called()

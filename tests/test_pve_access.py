@@ -49,7 +49,7 @@ class AccessTests(unittest.TestCase):
         response = {'results': [dict(system_name='Target', name='Ringed', rings=[{}])]}
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(pve_cache, 'data_file', side_effect=lambda name: Path(folder) / name), \
-                patch.object(access.eng, '_http_json', return_value=response):
+                patch('filter_engine._http_json', return_value=response):
             pve_cache.clear_memory()
             try:
                 record = access.ring_distances(['Target'])['target']
@@ -145,7 +145,7 @@ class AccessTests(unittest.TestCase):
                                 dict(system_name='Other', name='Planet', id64=3)]}
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(pve_cache, 'data_file', side_effect=lambda name: Path(folder) / name), \
-                patch.object(access.eng, '_http_json', return_value=response) as http:
+                patch('filter_engine._http_json', return_value=response) as http:
             pve_cache.clear_memory()
             try:
                 result = access.ring_distances(['Target', 'Other'])
@@ -165,11 +165,11 @@ class AccessTests(unittest.TestCase):
                 patch.object(pve_cache, 'data_file', side_effect=lambda name: Path(folder) / name):
             pve_cache.clear_memory()
             try:
-                with patch.object(access.eng, '_http_json', return_value={'results': [{'name': 'Missing system'}]}):
+                with patch('filter_engine._http_json', return_value={'results': [{'name': 'Missing system'}]}):
                     with self.assertRaises(ValueError):
                         access.ring_distances(['Target'])
                 rows = [dict(system_name='Target', name=str(i), id64=i) for i in range(500)]
-                with patch.object(access.eng, '_http_json', side_effect=[{'results': rows}, {'results': rows}]):
+                with patch('filter_engine._http_json', side_effect=[{'results': rows}, {'results': rows}]):
                     with self.assertRaisesRegex(ValueError, 'repeated'):
                         access.ring_distances(['Target'])
             finally:

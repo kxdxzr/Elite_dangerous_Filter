@@ -229,7 +229,7 @@ class ColonisationGuiTests(unittest.TestCase):
         self.assertEqual(win.result_tree.heading('neighbour', 'text'), 'Nearest populated system')
         self.assertIn('No more planets', win.result_tree.item('0', 'values'))
         output = mock_open()
-        with patch('colonisation_gui.filedialog.asksaveasfilename', return_value='scan-values.csv'), \
+        with patch('result_table.filedialog.asksaveasfilename', return_value='scan-values.csv'), \
                 patch('builtins.open', output):
             next(b for b in buttons if b._raw_text == '导出CSV').invoke()
         written = ''.join(c.args[0] for c in output().write.call_args_list)

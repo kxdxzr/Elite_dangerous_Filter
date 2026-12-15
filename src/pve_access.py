@@ -2,8 +2,7 @@
 import math
 from concurrent.futures import ThreadPoolExecutor
 
-import filter_engine as eng
-import pve_cache
+from spansh_records import load_bodies
 from powerplay_tool import _is_colonisation_ship
 
 
@@ -71,50 +70,25 @@ def ring_distances(names, refresh=False, stop=None, progress=None):
     chunks = [names[index:index + 8] for index in range(0, len(names), 8)]
 
     def chunk_load(chunk):
-        def load():
-            targets = {name.casefold(): dict(seen=False, uncertain=False, has_rings=False,
-                                             distance=None, body='') for name in chunk}
-            seen = set()
-            for page in range(100):
-                if stop is not None and stop.is_set():
-                    raise InterruptedError('Stopped during ring-distance lookup.')
-                data = eng._http_json(eng.SPansh_BASE + '/bodies/search', {
-                    'filters': {'system_name': {'value': chunk}}, 'size': 500, 'page': page}, timeout=30, compressed=True)
-                rows = data.get('results') if isinstance(data, dict) else None
-                if not isinstance(rows, list):
-                    raise ValueError('Invalid body response; ring distances unknown.')
-                added = 0
-                for row in rows:
-                    if not isinstance(row, dict) or not row.get('system_name') or not row.get('name'):
-                        raise ValueError('Body system/name fields missing; coverage unknown.')
-                    key = (row['system_name'].casefold(), str(row.get('id64', row['name'])))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    added += 1
-                    target = targets.get(key[0])
-                    if target is None:
-                        continue
-                    target['seen'] = True
-                    rings = row.get('rings', [])
-                    if not isinstance(rings, list):
+        grouped = load_bodies(chunk, refresh, stop, timeout=30)
+        targets = {}
+        for key, rows in grouped.items():
+            target = dict(seen=bool(rows), uncertain=False, has_rings=False, distance=None, body='')
+            targets[key] = target
+            for row in rows:
+                rings = row.get('rings', [])
+                if not isinstance(rings, list):
+                    target['uncertain'] = True
+                elif rings:
+                    target['has_rings'] = True
+                    if not target['body']:
+                        target['body'] = row['name']
+                    distance = arrival(row.get('distance_to_arrival'))
+                    if distance is None:
                         target['uncertain'] = True
-                    elif rings:
-                        target['has_rings'] = True
-                        if not target['body']:
-                            target['body'] = row['name']
-                        distance = arrival(row.get('distance_to_arrival'))
-                        if distance is None:
-                            target['uncertain'] = True
-                        elif target['distance'] is None or distance < target['distance']:
-                            target.update(distance=distance, body=row['name'])
-                if rows and not added:
-                    raise ValueError('Body pages repeated; ring-distance coverage incomplete.')
-                if len(rows) < 500:
-                    return targets
-            raise ValueError('Body page limit reached; ring-distance coverage incomplete.')
-        key = 'ring-arrival-v2:' + '\n'.join(name.casefold() for name in chunk)
-        return pve_cache.cached(key, load, 300, refresh)[0]
+                    elif target['distance'] is None or distance < target['distance']:
+                        target.update(distance=distance, body=row['name'])
+        return targets
 
     result = {}
     with ThreadPoolExecutor(max_workers=4) as pool:

@@ -46,7 +46,7 @@ class TechnologyBrokerTests(unittest.TestCase):
             ('Rescue', row('R far', None, 10, 5001)),
             ('Rescue', row('R near', None, 111, 5000)),
         ])
-        with patch.object(tool.eng, 'resolve_ref', side_effect=AssertionError('unexpected network')):
+        with patch('filter_engine.resolve_ref', side_effect=AssertionError('unexpected network')):
             result = tool.search('Sol')
         self.assertEqual([item['name'] for item in result['rows']], ['H', 'G', 'S near', 'R far'])
 

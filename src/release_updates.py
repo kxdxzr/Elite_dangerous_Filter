@@ -49,8 +49,8 @@ def check_latest(current=PROJECT_VERSION):
         'X-GitHub-Api-Version': '2026-03-10',
         'User-Agent': f'{PROJECT_NAME}/{PROJECT_VERSION}',
     })
-    with urlopen(request, timeout=12) as response:
-        raw = response.read(MAX_RESPONSE + 1)
+    from http_client import read_bytes
+    raw = read_bytes(request, timeout=12, limit=MAX_RESPONSE, opener=urlopen)
     if len(raw) > MAX_RESPONSE:
         raise ValueError('Release response too large')
     data = json.loads(raw)

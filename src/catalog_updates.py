@@ -54,11 +54,14 @@ def download(url, limit=LIMIT):
         raise ValueError('清单下载地址不可信')
     request = urllib.request.Request(url, headers={'User-Agent': 'EliteDangerousFilter-catalog',
                                                   'Accept': 'application/json'})
-    with urllib.request.urlopen(request, timeout=45) as response:
+    from http_client import fetch
+
+    def read_catalog(response):
         final = urllib.parse.urlsplit(response.geturl())
         if final.scheme != 'https' or final.hostname not in allowed:
             raise ValueError('清单重定向地址不可信')
-        content = response.read(limit + 1)
+        return response.read(limit + 1)
+    content = fetch(request, read_catalog, timeout=45, opener=urllib.request.urlopen)
     if len(content) > limit:
         raise ValueError('清单文件过大')
     return content

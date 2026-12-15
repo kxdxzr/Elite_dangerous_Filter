@@ -1,12 +1,9 @@
 """Editable existential body/ring groups; worker threads never call Tk."""
-import csv
-from export_metadata import write_csv_provenance
+from result_table import export_csv, replace_rows
 import json
-import queue
+from gui_tasks import WindowTasks
 import re
-import threading
 import tkinter as tk
-from tkinter import filedialog
 
 from localized_tk import ttk, messagebox, Toplevel
 import colonisation_tool as tool
@@ -224,7 +221,8 @@ def open_window(app):
     horizontal.grid(row=1, column=0, sticky='ew')
     frame.rowconfigure(0, weight=1)
     frame.columnconfigure(0, weight=1)
-    events, stop = queue.Queue(), threading.Event()
+    tasks = WindowTasks(win)
+    events, stop = tasks.events, tasks.stop
     state = {'rows': [], 'info': None, 'busy': False, 'progress': '', 'checkpoint': {}}
 
     def render_status():
@@ -316,14 +314,11 @@ def open_window(app):
         tracker.update()
 
         def worker():
-            try:
-                info, rows = tool.search(c, progress=lambda text, detail=None: events.put(('progress', (text, detail))), stop=stop, refresh=refresh,
-                                         resume=state['checkpoint'],
-                                         on_results=lambda batch: events.put(('rows', batch)))
-                events.put(('done', (info, rows)))
-            except Exception as exc:
-                events.put(('error', str(exc)))
-        threading.Thread(target=worker, daemon=True).start()
+            info, rows = tool.search(c, progress=lambda text, detail=None: events.put(('progress', (text, detail))), stop=stop, refresh=refresh,
+                                     resume=state['checkpoint'],
+                                     on_results=lambda batch: events.put(('rows', batch)))
+            events.put(('done', (info, rows)))
+        tasks.start(worker)
 
     def copy(key='name'):
         from result_copy import copy_result
@@ -332,16 +327,11 @@ def open_window(app):
     def export():
         if not state['info']:
             return
-        path = filedialog.asksaveasfilename(parent=win, defaultextension='.csv', filetypes=[('CSV', '*.csv')])
-        if path:
-            try:
-                with open(path, 'w', newline='', encoding='utf-8-sig') as file:
-                    writer = csv.writer(file)
-                    write_csv_provenance(writer, len(columns), app.localizer.language)
-                    writer.writerow([state['info']['value_field'] if key == 'value' else key for key, _ in columns])
-                    writer.writerows(values(row) for row in state['rows'])
-            except OSError as exc:
-                messagebox.showerror('导出失败', str(exc), parent=win)
+        def table():
+            headers = [state['info']['value_field'] if key == 'value' else key for key, _ in columns]
+            return headers, (values(row) for row in state['rows'])
+
+        export_csv(win, app.localizer.language, table)
 
     search_button = ttk.Button(actions, text='查询', command=run)
     search_button.pack(side='left', padx=4)
@@ -356,63 +346,48 @@ def open_window(app):
     ttk.Button(actions, text='导出CSV', command=export).pack(side='left', padx=4)
     tree.bind('<Double-1>', lambda e: copy())
 
-    poll_id = None
 
-    def poll():
-        nonlocal poll_id
-        if not win.winfo_exists():
+    def handle_event(event, data):
+        if event == 'rows':
+            for row in data:
+                index = len(state['rows'])
+                state['rows'].append(row)
+                tree.insert('', 'end', iid=str(index), values=values(row))
             return
-        try:
-            while True:
-                event, data = events.get_nowait()
-                if event == 'rows':
-                    for row in data:
-                        index = len(state['rows'])
-                        state['rows'].append(row)
-                        tree.insert('', 'end', iid=str(index), values=values(row))
-                    continue
-                if event == 'progress':
-                    text, detail = data
-                    state['progress'] = text
-                    tracker.update(text, detail)
-                    render_status()
-                    continue
-                state['busy'] = False
-                search_button.configure(state='normal')
-                refresh_button.configure(state='normal')
-                stop_button.configure(state='disabled')
-                bar.stop()
-                if event == 'error':
-                    continue_button.configure(state='disabled')
-                    tracker.finish(False)
-                    status.set(data)
-                    messagebox.showerror('查询失败', data, parent=win)
-                    continue
-                info, rows = data
-                state.update(info=info, rows=rows)
-                continue_button.configure(state='normal' if state['checkpoint'].get('paused') else 'disabled')
-                tracker.finish(info['complete'])
-                render_status()
-                tree.delete(*tree.get_children())
-                for index, row in enumerate(rows):
-                    tree.insert('', 'end', iid=str(index), values=values(row))
-        except queue.Empty:
-            pass
-        poll_id = win.after(100, poll)
+        if event == 'progress':
+            text, detail = data
+            state['progress'] = text
+            tracker.update(text, detail)
+            render_status()
+            return
+        state['busy'] = False
+        search_button.configure(state='normal')
+        refresh_button.configure(state='normal')
+        stop_button.configure(state='disabled')
+        bar.stop()
+        if event == 'error':
+            continue_button.configure(state='disabled')
+            tracker.finish(False)
+            status.set(data)
+            messagebox.showerror('查询失败', data, parent=win)
+            return
+        info, rows = data
+        state.update(info=info, rows=rows)
+        continue_button.configure(state='normal' if state['checkpoint'].get('paused') else 'disabled')
+        tracker.finish(info['complete'])
+        render_status()
+        replace_rows(tree, (values(row) for row in rows))
 
     def destroyed(event):
         if event.widget is win:
-            stop.set()
             for editor in editors.values():
                 editor.dispose()
             editors.clear()
-            if poll_id is not None:
-                win.after_cancel(poll_id)
             app.localizer.callbacks.discard(localize_tabs)
             app.localizer.callbacks.discard(render_status)
     win.bind('<Destroy>', destroyed, add='+')
     win.group_editors, win.result_tree, win.search_state = editors, tree, state
     win.criteria = criteria
     localize_tabs()
-    poll()
+    tasks.listen(handle_event)
     return win

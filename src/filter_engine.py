@@ -6,7 +6,8 @@ import re
 from datetime import datetime, timedelta, timezone
 import urllib.parse
 import urllib.request
-import gzip
+from http_client import request_json as _http_json
+from search_status import SearchNotes, Status, finish
 import request_control
 
 import field_options as fo
@@ -25,24 +26,6 @@ def is_excluded_system(kind, row):
     ident = row.get("system_id64") if kind == "stations" else row.get("id64")
     return (str(ident) == "7780433924818"
             or str(name or "").strip().casefold() == "test")
-
-
-def _http_json(url, payload=None, timeout=60, compressed=False):
-    if payload is None:
-        req = urllib.request.Request(url, headers={"User-Agent": "elite-filter/1.0"})
-    else:
-        req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json",
-                                              "User-Agent": "elite-filter/1.0"})
-    if compressed:
-        req.add_header('Accept-Encoding', 'gzip')
-    def operation():
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            body = r.read()
-            if compressed and r.headers.get('Content-Encoding', '').casefold() == 'gzip':
-                body = gzip.decompress(body)
-            return json.loads(body.decode("utf-8"))
-    return request_control.request(url, operation)
 
 
 def _lookup_exact(name):
@@ -90,26 +73,31 @@ def resolve_ref(name, auto_threshold=0.85):
     if key in _coords_cache:
         return raw, _coords_cache[key], False
     hit = _lookup_exact(raw)
-    if hit:
-        canon, coords = hit
-        _coords_cache[key] = coords
-        _coords_cache.setdefault(canon.lower(), coords)
-        _ref_cache[key] = (canon, coords)
-        _ref_cache[canon.lower()] = (canon, coords)
-        return canon, coords, False
-    sims = fo.similar_systems(raw)
-    if sims and sims[0][1] >= auto_threshold:
-        canon = sims[0][0]
-        hit = _lookup_exact(canon)
-        if hit:
-            _, coords = hit
-            _coords_cache[key] = coords
-            _coords_cache.setdefault(canon.lower(), coords)
-            _ref_cache[key] = (canon, coords)
-            _ref_cache[canon.lower()] = (canon, coords)
-            return canon, coords, True
-    sug = "、".join(n for n, _ in sims[:5]) or "无(请检查拼写)"
-    raise ValueError(f"星系不存在: '{raw}'，你是不是想找: {sug}")
+    corrected = not hit
+    if corrected:
+        sims = fo.similar_systems(raw)
+        if sims and sims[0][1] >= auto_threshold:
+            candidate = sims[0][0]
+            cached = _ref_cache.get(candidate.lower())
+            hit = cached if cached and cached[0].casefold() == candidate.casefold() else _lookup_exact(candidate)
+        if not hit:
+            sug = "、".join(n for n, _ in sims[:5]) or "无(请检查拼写)"
+            raise ValueError(f"星系不存在: '{raw}'，你是不是想找: {sug}")
+    canon, coords = hit
+    _coords_cache[key] = coords
+    _coords_cache.setdefault(canon.lower(), coords)
+    _ref_cache[key] = _ref_cache[canon.lower()] = (canon, coords)
+    return canon, coords, corrected
+
+
+def _resolve_distance_reference(condition, coord_cache, corrections):
+    old = condition['ref_system'].strip()
+    canon, coords, fixed = resolve_ref(old)
+    if fixed or old != canon:
+        corrections.append((old, canon))
+    condition['ref_system'] = canon
+    coord_cache[old.lower()] = coords
+    coord_cache.setdefault(canon.lower(), coords)
 
 
 def dist3(a, b):
@@ -874,6 +862,13 @@ def match_field(kind, row, cond):
     return False
 
 
+def _candidate_identity(kind, row):
+    ident = row.get('id' if kind == 'stations' else 'id64')
+    if ident is not None:
+        return kind, ident
+    return kind, row.get('system_name'), row.get('name'), result_coords(kind, row)
+
+
 def match_distance(kind, row, cond, coord_cache):
     """cond: {ref_system, min_ly, max_ly, mode inside/outside}."""
     rc = result_coords(kind, row)
@@ -1132,7 +1127,8 @@ def search(kind, conditions, want=200, max_pages=25, progress=None,
     """Optionally return verified partial results and a resumable network pause."""
     import search_recovery
     if resume is not None:
-        search_recovery.bind(resume, json.dumps([kind, conditions, want, max_pages, page_size, route_bound], sort_keys=True))
+        signature = [kind, conditions, want, max_pages, page_size, route_bound]
+        search_recovery.bind(resume, json.dumps(signature, sort_keys=True))
     try:
         with request_control.context(stop, lambda text: _report(progress, text, stage='网络冷却', done=0, work_total=None)):
             result = _search(kind, conditions, want, max_pages, progress, corrections,
@@ -1142,13 +1138,13 @@ def search(kind, conditions, want=200, max_pages=25, progress=None,
         if isinstance(error, InterruptedError) and resume is not None and stop is not None and stop.is_set():
             result = (list(resume.get('rows', [])), resume.get('total', 0), resume.get('display_scanned', 0))
             if notes is not None:
-                notes.append('已手动停止，返回部分结果')
+                finish(notes, Status.CANCELLED)
         elif resume is None or not search_recovery.transient(error):
             raise
         else:
             search_recovery.pause(resume, error)
             if notes is not None:
-                notes.append('网络暂时异常，已保留核实结果；可继续检索')
+                finish(notes, Status.PAUSED)
             return list(resume.get('rows', [])), resume.get('total', 0), resume.get('display_scanned', 0)
     if resume is not None and stop is not None and stop.is_set() and resume.get('rows'):
         result = (list(resume['rows']), resume.get('total', result[1]),
@@ -1172,13 +1168,13 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
     envelope = Envelope(*route_bound) if route_bound is not None else None
     cancelled = lambda: stop is not None and stop.is_set()
     if cancelled():
-        notes.append("已手动停止，尚未发送请求")
+        finish(notes, Status.CANCELLED, message="已手动停止，尚未发送请求")
         return [], 0, 0
     try:
         conditions = normalize_conditions(kind, conditions)
         template = build_server_payload(kind, conditions)
     except Contradiction as exc:
-        notes.append(str(exc))
+        finish(notes, Status.CONTRADICTION, message=str(exc))
         return [], 0, 0
     filters, pushed, pnotes, _ = plan_server_filters(kind, conditions)
     ring_details = any(c.get('type') == 'rings' for c in conditions)
@@ -1191,19 +1187,13 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
         corrections = []
     for c in conditions:
         if cancelled():
-            notes.append("已手动停止")
+            finish(notes, Status.CANCELLED, message="已手动停止")
             return [], 0, 0
         if c.get("type") == "distance" and c.get("ref_system"):
             _report(progress, f"正在解析参考星系: {c['ref_system']}...",
                     phase="resolve", scanned=0, hits=0, total=0,
                     page=0, pages=max_pages, want=want)
-            canon, coords, fixed = resolve_ref(c["ref_system"].strip())
-            old = c["ref_system"].strip()
-            if fixed or old != canon:
-                corrections.append((c["ref_system"].strip(), canon))
-            c["ref_system"] = canon
-            coord_cache[old.lower()] = coords
-            coord_cache.setdefault(canon.lower(), coords)
+            _resolve_distance_reference(c, coord_cache, corrections)
         else:
             # 船/模块名解析纠正 (本地候选, 无网络): 精确命中用库原名,
             # 打错自动纠正并记入 corrections, 无解抛错附带建议。
@@ -1214,7 +1204,7 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
         if envelope is not None:
             template = envelope.tighten(kind, template, conditions, notes)
     except Contradiction as exc:
-        notes.append(str(exc))
+        finish(notes, Status.CONTRADICTION, message=str(exc))
         return [], 0, 0
     notes.append(f"{pushed} 个条件服务器直查"
                  + (" + 距离范围" if "distance" in template["filters"] else ""))
@@ -1233,10 +1223,10 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
                                step=step, steps=len(steps), plan=steps, per=per)
         _report(caller_progress, message, **info)
     missing = set()
-    reason = "达到翻页上限，检索未完成；当前命中数不是全库结果数"
+    reason = Status.LIMIT
     while len(out) < want and page < max_pages:
         if cancelled():
-            reason = "已手动停止，返回部分结果"
+            reason = Status.CANCELLED
             break
         p = dict(template, page=page)
         if resume is not None:
@@ -1253,7 +1243,7 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
         else:
             d = copy.deepcopy(d)
         if cancelled() and not finish_received_page:
-            reason = '已手动停止，返回部分结果'
+            reason = Status.CANCELLED
             break
         if not isinstance(d, dict) or not isinstance(d.get("results"), list):
             raise ValueError(f"服务器响应无效: {str(d)[:300]}")
@@ -1263,16 +1253,14 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
             resume['total'] = total
         rs = d.get("results", [])
         if not rs:
-            reason = "候选分页已取完"
+            reason = Status.EXHAUSTED
             break
         if detailed:
             import system_filters
             rs = [dict(r) for r in rs]
             survivors, pending = [], set()
             for r in rs:
-                ident = (kind, r.get('id') if kind == 'stations' else r.get('id64'))
-                if ident[1] is None:
-                    ident = (kind, r.get('system_name'), r.get('name'), result_coords(kind, r))
+                ident = _candidate_identity(kind, r)
                 if ident in seen or ident in pending:
                     continue
                 pending.add(ident)
@@ -1288,11 +1276,9 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
         new_count = 0
         for r in rs:
             if cancelled() and not finish_received_page:
-                reason = "已手动停止，返回部分结果"
+                reason = Status.CANCELLED
                 break
-            ident = (kind, r.get("id") if kind == "stations" else r.get("id64"))
-            if ident[1] is None:
-                ident = (kind, r.get("system_name"), r.get("name"), result_coords(kind, r))
+            ident = _candidate_identity(kind, r)
             if ident in seen:
                 continue
             seen.add(ident)
@@ -1325,7 +1311,7 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
                         ring_conditions.prepare(kind, ring_survivors, conditions, stop=stop, body_records=shared_bodies)
                     prepared.add(index)
                 except InterruptedError:
-                    reason, interrupted = '已手动停止，返回部分结果', True
+                    reason, interrupted = Status.CANCELLED, True
                     break
             r.pop("_distances", None)
             if match_candidate(kind, r, conditions, coord_cache, template["filters"], missing):
@@ -1343,19 +1329,22 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
                         # Only fully verified new rows; callers own their snapshot.
                         on_results([copy.deepcopy(r)])
                 if len(out) >= want:
-                    reason = "已达到所需结果数，返回首批命中"
+                    reason = Status.TARGET
                     break
         eff = f"{len(out)*100//scanned}%" if scanned else "-"
         _report(progress, f"服务器直查第{page+1}页, 已扫 {scanned}, 命中 {len(out)} (有效率{eff})...",
                 phase="page", scanned=scanned, hits=len(out), total=total,
                 page=page + 1, pages=max_pages, per=per, want=want)
-        if cancelled() or interrupted or len(out) >= want:
+        if cancelled() and len(out) < want:
+            reason = Status.CANCELLED
+            break
+        if interrupted or len(out) >= want:
             break
         if not new_count:
-            reason = "服务器重复返回同一批候选，检索未完成"
+            reason = Status.DUPLICATE
             break
         if len(rs) < per:
-            reason = "候选分页已取完"
+            reason = Status.EXHAUSTED
             break
         page += 1
         if resume is not None:
@@ -1364,7 +1353,7 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
         notes.append("服务器候选计数已封顶 (10000)，不代表全库总数")
     if missing:
         notes.append("部分候选缺少本地复核字段，无法确认: " + ", ".join(sorted(missing)))
-    notes.append(reason)
+    finish(notes, reason, missing)
     return out, total, scanned
 
 
@@ -1417,10 +1406,7 @@ def diagnose(kind, conditions, pages=3):
     coord_cache = {}
     for c in conditions:
         if c.get("type") == "distance" and c.get("ref_system"):
-            canon, coords, fixed = resolve_ref(c["ref_system"].strip())
-            if fixed:
-                c["ref_system"] = canon
-            coord_cache.setdefault(canon.lower(), coords)
+            _resolve_distance_reference(c, coord_cache, [])
         else:
             resolve_option_cond(kind, c, [])
     sample = []
@@ -1489,7 +1475,7 @@ def carrier_parking_search(ref_system, radius_ly=30,
         raise ValueError("最少航母数不能大于最多航母数")
     conditions = [dict(type="distance", ref_system=name, min_ly=None,
                        max_ly=radius, mode="inside")]
-    corrections, notes = [], []
+    corrections, notes = [], SearchNotes()
     systems, total, scanned = search(
         "systems", conditions, want=max_pages * 500 + 1, max_pages=max_pages,
         page_size=500, progress=progress, stop=stop, corrections=corrections, notes=notes)
@@ -1513,7 +1499,7 @@ def carrier_parking_search(ref_system, radius_ly=30,
                             else float("inf"), r.get("name", "")))
     canonical = dict(corrections).get(name, name)
     info = dict(reference=canonical, radius=radius, scanned=scanned, total=total,
-                complete="候选分页已取完" in notes, unknown=unknown,
+                complete=notes.status == Status.EXHAUSTED, termination=notes.status, unknown=unknown,
                 notes=notes, corrections=corrections)
     return info, rows
 

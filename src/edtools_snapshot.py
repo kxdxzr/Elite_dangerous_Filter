@@ -113,14 +113,9 @@ def download(url, previous=None):
         elif previous.get('last_modified'):
             headers['If-Modified-Since'] = previous['last_modified']
     request = urllib.request.Request(url, headers=headers)
-    try:
-        response = urllib.request.urlopen(request, timeout=30)
-    except urllib.error.HTTPError as error:
-        if error.code != 304 or previous is None:
-            raise
-        error.close()
-        return deepcopy(previous)
-    with response:
+    from http_client import fetch
+
+    def consume(response):
         body = response.read(MAX_BYTES + 1)
         response_headers = response.headers
         if len(body) > MAX_BYTES:
@@ -131,6 +126,14 @@ def download(url, previous=None):
         data = validate_data(url, json.loads(body.decode('utf-8-sig')))
         return dict(data=data, digest=digest(data), fetched_at=time.time(),
                     etag=response_headers.get('ETag'), last_modified=response_headers.get('Last-Modified'))
+
+    try:
+        return fetch(request, consume, timeout=30, opener=urllib.request.urlopen)
+    except urllib.error.HTTPError as error:
+        if error.code != 304 or previous is None:
+            raise
+        error.close()
+        return deepcopy(previous)
 
 
 def bundle(records, **extra):

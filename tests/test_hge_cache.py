@@ -1,6 +1,7 @@
 import copy
 import os
 import tempfile
+from search_status import Status
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -49,7 +50,7 @@ class HgeCacheTests(unittest.TestCase):
         stages = []
         def search_once(criteria, **kwargs):
             stages.append(criteria.population)
-            return dict(rows=[], total=0, scanned=0, notes=['候选分页已取完'],
+            return dict(rows=[], total=0, scanned=0, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                         fetched_at=NOW.isoformat(), criteria=criteria, paused=False,
                         error='', stopped=False)
         emitted = []
@@ -82,7 +83,7 @@ class HgeCacheTests(unittest.TestCase):
         stages = []
         def search_once(criteria, **kwargs):
             stages.append(criteria.population)
-            return dict(rows=[], total=0, scanned=0, notes=['候选分页已取完'],
+            return dict(rows=[], total=0, scanned=0, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                         fetched_at=NOW.isoformat(), criteria=criteria, paused=False,
                         error='', stopped=False)
         changed = row(1, population=10_000_000, state='War')
@@ -152,7 +153,7 @@ class HgeCacheTests(unittest.TestCase):
         self.save([row(1), row(2)])
         stale = row(1, state='War')
         fallback_row = row(3)
-        fallback_result = dict(rows=[fallback_row], total=1, scanned=1, notes=['已达到所需结果数'],
+        fallback_result = dict(rows=[fallback_row], total=1, scanned=1, termination=Status.TARGET, notes=['已达到所需结果数'],
                                fetched_at=NOW.isoformat(), criteria=self.criteria,
                                paused=False, error='', stopped=False)
         def fetch(url, **kwargs):
@@ -169,7 +170,7 @@ class HgeCacheTests(unittest.TestCase):
 
     def test_failed_verification_never_returns_cached_record(self):
         self.save([row(1)])
-        fallback = dict(rows=[], total=0, scanned=0, notes=['候选分页已取完'],
+        fallback = dict(rows=[], total=0, scanned=0, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                         fetched_at=NOW.isoformat(), criteria=self.criteria,
                         paused=False, error='', stopped=False)
         with patch.object(tool.eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \

@@ -5,21 +5,12 @@ import math
 
 import filter_engine as eng
 import request_control
+from spansh_records import exact_system
 
 
 def _find_system(name, stop):
     """Find an exact name in Spansh's ranked name-search results."""
-    request_control.RequestControl.check(stop)
-    data = eng._http_json(
-        eng.SPansh_BASE + '/systems/search',
-        {'filters': {'name': {'value': name}}, 'size': 5, 'page': 0},
-        compressed=True)
-    request_control.RequestControl.check(stop)
-    if not isinstance(data, dict) or not isinstance(data.get('results'), list):
-        raise RuntimeError('Invalid Spansh system search response.')
-    return next((row for row in data['results']
-                 if isinstance(row, dict) and isinstance(row.get('name'), str)
-                 and row['name'].strip().casefold() == name.casefold()), None)
+    return exact_system(name, size=5, stop=stop)
 
 
 def lookup(name, stop=None):

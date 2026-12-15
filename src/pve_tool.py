@@ -9,6 +9,7 @@ import json
 import re
 import urllib.parse
 import urllib.request
+from http_client import read_bytes
 import urllib.error
 import time
 import threading
@@ -20,6 +21,7 @@ from html.parser import HTMLParser
 from html import unescape
 
 import filter_engine as eng
+from spansh_records import exact_system
 import pve_cache
 import pve_access
 import edtools_snapshot
@@ -196,8 +198,7 @@ def _download_page(url):
     request = urllib.request.Request(url, headers={
         'User-Agent': 'EliteDangerousFilter/next-release', 'Accept': 'text/html'})
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            body = response.read(64 * 1024 * 1024 + 1)
+        body = read_bytes(request, timeout=60, limit=64 * 1024 * 1024, opener=urllib.request.urlopen)
     except urllib.error.HTTPError as exc:
         raise PageDownloadError(exc.code, request.full_url) from exc
     if len(body) > 64 * 1024 * 1024:
@@ -225,8 +226,7 @@ def _download_dataset(url):
     request = urllib.request.Request(url, headers={
         'User-Agent': 'EliteDangerousFilter/next-release', 'Accept': 'application/json'})
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            body = response.read(64 * 1024 * 1024 + 1)
+        body = read_bytes(request, timeout=60, limit=64 * 1024 * 1024, opener=urllib.request.urlopen)
     except urllib.error.HTTPError as exc:
         raise PageDownloadError(exc.code, request.full_url) from exc
     if len(body) > 64 * 1024 * 1024:
@@ -324,16 +324,14 @@ def system_details(name, refresh=False, require_stations=False):
 
 def _system_details(name):
     fetched_at = time.time()
-    data = eng._http_json(eng.SPansh_BASE + '/systems/search', {
-        'filters': {'name': {'value': name}}, 'size': 100, 'page': 0}, compressed=True)
-    for row in data.get('results') or []:
-        if str(row.get('name', '')).casefold() == name.casefold():
-            try:
-                system_snapshot.save([row], 'systems/search', fetched_at)
-            except Exception:
-                pass
-            return _detail_fields(row)
-    raise ValueError(f'No exact Spansh system record for {name!r}; control data is unknown.')
+    row = exact_system(name, size=100)
+    if row is None:
+        raise ValueError(f'No exact Spansh system record for {name!r}; control data is unknown.')
+    try:
+        system_snapshot.save([row], 'systems/search', fetched_at)
+    except Exception:
+        pass
+    return _detail_fields(row)
 
 
 def _detail_fields(row):

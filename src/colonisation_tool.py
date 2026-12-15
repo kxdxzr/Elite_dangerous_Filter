@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import filter_engine as eng
-import pve_cache
+from spansh_records import detail_batch, load_bodies
 
 
 BODY_FIELDS = {
@@ -320,105 +320,7 @@ def check_stop(stop):
 
 
 def confirm_station_absence(names, refresh=False, stop=None):
-    def load():
-        targets = {name.casefold(): [] for name in names}
-        seen = set()
-        for page in range(100):
-            check_stop(stop)
-            data = eng._http_json(eng.SPansh_BASE + '/stations/search', {
-                'filters': {'system_name': {'value': names}}, 'size': 500, 'page': page}, compressed=True)
-            rows = data.get('results') if isinstance(data, dict) else None
-            if not isinstance(rows, list):
-                raise ValueError('Invalid station response; absence cannot be confirmed.')
-            added = 0
-            for row in rows:
-                if not isinstance(row, dict) or not row.get('system_name') or not row.get('name'):
-                    raise ValueError('Missing station identity; coverage unknown.')
-                key = row['system_name'].casefold()
-                if key not in targets:
-                    raise ValueError('Unexpected system in station response.')
-                ident = str(row.get('id', (key, row['name'])))
-                if ident not in seen:
-                    seen.add(ident)
-                    added += 1
-                    targets[key].append(row)
-            if rows and not added:
-                raise ValueError('Repeated station page; coverage incomplete.')
-            if len(rows) < 500:
-                count = data.get('count')
-                if isinstance(count, (int, float)) and count < 10000 and count > len(seen):
-                    raise ValueError('Station count exceeds returned coverage.')
-                return targets
-        raise ValueError('Station page limit reached; coverage incomplete.')
-    key = 'colonisation-stations-v1:' + '\n'.join(sorted(n.casefold() for n in names))
-    return pve_cache.cached(key, load, 300, refresh)[0]
-
-
-def load_bodies(names, refresh=False, stop=None):
-    """Reuse complete per-system records even when callers change their batches."""
-    import copy
-    result, missing = {}, []
-    unique = {name.casefold(): name for name in names}
-    for key, name in unique.items():
-        check_stop(stop)
-        hit, records = pve_cache.peek('body-system-v1:' + key, 300) if not refresh else (False, None)
-        if hit and isinstance(records, list):
-            result[key] = copy.deepcopy(records)
-        else:
-            missing.append(name)
-    if missing:
-        metadata = {}
-        with eng.request_control.context(stop):
-            loaded = _load_bodies_batch(missing, refresh, stop, metadata=metadata)
-        for name in missing:
-            key = name.casefold()
-            records = loaded.get(key)
-            if not isinstance(records, list):
-                raise ValueError('Missing system body coverage.')
-        for name in missing:
-            key = name.casefold()
-            pve_cache.put('body-system-v1:' + key, loaded[key], fetched_at=metadata.get('fetched_at'))
-            result[key] = copy.deepcopy(loaded[key])
-    return result
-
-
-def _load_bodies_batch(names, refresh=False, stop=None, metadata=None):
-    """Fetch complete full-record pages; cache only successful reads."""
-    def load():
-        result = {name.casefold(): [] for name in names}
-        seen = set()
-        for page in range(100):
-            check_stop(stop)
-            data = eng._http_json(eng.SPansh_BASE + '/bodies/search', {
-                'filters': {'system_name': {'value': names}}, 'size': 500, 'page': page}, compressed=True)
-            rows = data.get('results') if isinstance(data, dict) else None
-            if not isinstance(rows, list):
-                raise ValueError('Invalid body response; coverage unknown.')
-            added = 0
-            for body in rows:
-                if not isinstance(body, dict) or not body.get('system_name') or not body.get('name'):
-                    raise ValueError('Missing body identity; coverage unknown.')
-                key = body['system_name'].casefold()
-                if key not in result:
-                    raise ValueError('Unexpected system in body response.')
-                ident = (key, str(body.get('id64', body['name'])))
-                if ident not in seen:
-                    seen.add(ident)
-                    added += 1
-                    result[key].append(body)
-            if rows and not added:
-                raise ValueError('Repeated body page; coverage incomplete.')
-            if len(rows) < 500:
-                count = data.get('count')
-                if isinstance(count, (int, float)) and count < 10000 and count > len(seen):
-                    raise ValueError('Body count exceeds returned coverage.')
-                return result
-        raise ValueError('Body page limit reached; coverage incomplete.')
-    key = 'colonisation-bodies-v1:' + '\n'.join(sorted(name.casefold() for name in names))
-    records, info = pve_cache.cached(key, load, 300, refresh)
-    if metadata is not None:
-        metadata.update(info)
-    return records
+    return detail_batch('stations', names, refresh, stop)
 
 
 def largest_fixed_pad(system):

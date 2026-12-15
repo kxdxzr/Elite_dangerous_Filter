@@ -27,8 +27,11 @@ Send a UTF-8 JSON request on stdin, or pass `--input FILE` (`--pretty` indents t
 A request is an object with `interface_version` (currently `"1"`), `operation`, optional `arguments` and optional `limits`:
 
 - `limits.return_rows` — rows returned, default 200, maximum 10000 (extra rows are truncated and flagged via `coverage.truncated`).
+- System, station, HGE, engineer shopping and waypoint searches request 500 candidates per page by default, including the first page. System and station searches accept `arguments.page_size` (1–500).
 - `limits.deadline_seconds` — optional cooperative stop deadline (0 < seconds <= 86400), not a hard process timeout. Some operations cannot interrupt an in-flight request; partial verified results may be returned.
 - `limits.fields` — optional non-empty list of row keys for the projection.
+- Top-level `output`: `standard` (default) and `full` preserve existing rows. `compact` keeps only scalar and null values in projected result rows, including HGE stream candidates. Explicit `limits.fields` takes precedence. Example for a single tool: `{"arguments":{"reference":"Sol"},"output":"compact"}`.
+- `search_systems` and `search_stations` report `coverage.termination`, `target_reached`, `pages_exhausted` and `missing_fields`. Reaching the requested count can succeed without exhausting all pages; `duplicate_page` means incomplete coverage.
 
 A response carries `interface_version`, `application_version`, `operation`, `request_id`, `status`, `coverage`, `timings`, plus operation-specific fields such as `results`, `criteria`, `notes`, `corrections`, `errors`, `warnings`. `status` is `ok` (candidate pages exhausted or requested count reached), `partial` (coverage incomplete — this does **not** mean nothing exists), `cancelled` (deadline or stop signal), or `error` with `error.code` of `invalid_request`, `unknown_operation` or `operation_failed` (`retryable` and `exception_type` included; URLError/timeout/connection failures are retryable). Invalid requests never issue network calls. Non-finite floats are reported as `null`.
 
@@ -45,10 +48,10 @@ Network (Spansh unless noted): `resolve_system`, `get_system_bgs`, `search_syste
 Use `describe` for each operation's exact argument schema. Notable semantics:
 
 - `get_system_bgs`: `{"system":"Sol"}` returns one system's Spansh faction influence (0–1 and percent), primary, active, pending and recovering states and counts. Names are resolved exact-first; automatic corrections appear in `warnings`. `coverage.fetched_at` is the query time, while `system.updated_at` is the upstream system record time, not a separately dated faction update. Missing or malformed faction records yield `partial`, not a confirmed absence. State counts count faction records; an active state can occur in multiple factions, and one faction can have multiple active states. `at_war` counts factions with War or Civil War as primary or active state. This is not live BGS and does not report or infer conflict zones or faction pairings. `limits.return_rows` and `limits.fields` do not apply to this single-system response.
-- `search_hge`: `population`/`freshness` accept either the option label or a number equal to one option's bound (e.g. `freshness: 168`); see `options` group `hge_freshness_options`. Defaults are 100 ly and at least 10 billion population. When using those defaults and a normally completed query returns fewer than `want`, it first expands the radius to 200 ly, then lowers population stepwise to 1 billion, 100 million, 10 million and 1 million, merging results and stopping when enough are found. The response reports the applied values in `criteria` and the requested/applied values and stages in `fallback`; stopped or network-interrupted searches do not retry. Faction states come from system records, not live signal spawns.
+- `search_hge`: `population`/`freshness` accept either the option label or a number equal to one option's bound (e.g. `freshness: 168`); see `options` group `hge_freshness_options`. Defaults are 50 ly and at least 10 billion population. When using those defaults and a normally completed query returns fewer than `want`, it first expands the radius to 100 ly, then lowers population stepwise to 1 billion, 100 million, 10 million and 1 million, merging results and stopping when enough are found. The response reports the applied values in `criteria` and the requested/applied values and stages in `fallback`; stopped or network-interrupted searches do not retry. Faction states come from system records, not live signal spawns.
   On cooperative cancellation, HGE checks a successfully received page locally up to `want` before returning, but does not start another page or a new material-trader lookup. A pending request can still delay cancellation; a hard process kill cannot return partial results.
   The server prefilters by system allegiance; missing or inconsistent system allegiance can exclude candidates even if the controlling faction record would match. The controller and its active states are verified locally.
-  Omit `radius` to allow the default 100-to-200 ly expansion. If `radius` is supplied explicitly, including `100`, it is a strict bound; the population fallback can still apply within that bound.
+  Omit `radius` to allow the default 50-to-100 ly expansion. If `radius` is supplied explicitly, including `50`, it is a strict bound; the population fallback can still apply within that bound.
   `want` defaults to 5 candidate systems; set it explicitly to request a different number.
 - `search_engineer_shopping`: `purchases` is the list of everything to buy (AND semantics, not OR); each entry is `{name, class?, rating?, weapon_mode?, discounted? (default true), fresh_days?}`. `destination` accepts an `engineer_destinations` entry or a system name.
 - `search_waypoint_route`: optimizes over the queried candidate pools only, never a galaxy-wide optimum; per-group pool completeness is in `coverage.pools`, and "no route over complete pools" is still `ok`.
@@ -58,6 +61,7 @@ Use `describe` for each operation's exact argument schema. Notable semantics:
 - `search_full_outfitting`: filters the saved local snapshot; a result proves only that the snapshot's station list was filtered, not live stock. `refresh: true` rebuilds the snapshot first (long-running, network).
   A rebuild scans the existing Sol-centred scope and additionally fetches the named Jaques Station in Colonia; it does not scan the Colonia region. Jaques is included as a candidate, not an unconditional hit: actual recorded stock and all requested filters still apply. If the separate station lookup fails, the old snapshot is retained. Existing snapshots acquire this station on the next successful rebuild.
 - `search_pve`: `coverage` distinguishes `confirmed_res` from ring-inferred `inferred_res`; RES evidence is labelled per row.
+- `search_carrier_parking`: `{"reference":"Sol"}` searches 30 ly by default (maximum 50), excludes systems without confirmed permit-free access, and optionally filters inclusive `min_carriers`/`max_carriers`. Counts come from recorded station types; unknown counts are excluded when filtering. They are neither live counts nor evidence of available parking slots.
 
 Machine-readable keys and error codes are English; human-facing `notes` follow the search core and are currently Chinese.
 
@@ -78,8 +82,11 @@ stdin 传 UTF-8 JSON 请求，或用 `--input 文件`（`--pretty` 缩进输出�
 请求为对象，含 `interface_version`（当前 `"1"`）、`operation`、可选 `arguments` 与 `limits`：
 
 - `limits.return_rows` — 返回行数，默认 200，上限 10000（超出被截断并在 `coverage.truncated` 标注）。
+- 星系、站点、HGE、工程师采购及途经路线候选查询默认从第一页起每页请求 500 条。星系和站点查询可指定 `arguments.page_size`（1–500）。
 - `limits.deadline_seconds` — 可选协作式停止时限（0 < 秒 <= 86400），不是强制进程超时；部分操作无法中断正在进行的请求，也可能返回已核实的部分结果。
 - `limits.fields` — 可选、非空的行字段投影列表。
+- 顶层 `output`：`standard`（默认）与 `full` 保留原有结果行；`compact` 只保留行内标量及空值，也适用于 HGE 流式候选。显式 `limits.fields` 优先。独立工具示例：`{"arguments":{"reference":"Sol"},"output":"compact"}`。
+- `search_systems` 和 `search_stations` 在 `coverage` 中提供 `termination`（结束原因）、`target_reached`（已满足数量）、`pages_exhausted`（分页已取完）和 `missing_fields`（无法复核的字段）。满足数量可成功返回，但不代表已取完；`duplicate_page` 表示重复分页导致搜索未完成。
 
 响应包含 `interface_version`、`application_version`、`operation`、`request_id`、`status`、`coverage`、`timings`，以及各操作自有字段如 `results`、`criteria`、`notes`、`corrections`、`errors`、`warnings`。`status`：`ok`（候选分页取完或达到所需结果数）、`partial`（覆盖不完整，**不代表没有更多命中**）、`cancelled`（deadline/停止信号）、`error`（`error.code` 为 `invalid_request`、`unknown_operation` 或 `operation_failed`，附 `retryable` 与 `exception_type`；URLError/超时/连接类错误可重试）。无效请求不会发起网络调用。非有限浮点数统一输出为 `null`。
 
@@ -96,10 +103,10 @@ HGE 额外记录人口／半径阶段、候选分页进度，以及请求开始�
 各操作的精确参数用 `describe` 查看。要点：
 
 - `get_system_bgs`：传入 `{"system":"Sol"}`，查询单个星系的派系影响力（0–1 原值及百分比）、主状态、活跃／待定／恢复状态和数量。优先精确匹配，自动纠错时在 `warnings` 明示。`coverage.fetched_at` 是本次查询时间，`system.updated_at` 是上游星系记录时间，不代表派系有单独的更新时间。派系记录缺失或格式异常返回 `partial`，不代表没有派系。状态统计按派系记录计数，同一派系可具有多个活跃状态；`at_war` 统计主状态或活跃状态为 War／Civil War 的派系数。数据不是实时 BGS，不提供或推断冲突区和派系对阵。该单星系响应不使用 `limits.return_rows`／`limits.fields`。
-- `search_hge`：`population`/`freshness` 可传选项标签，也可传等于某选项边界的数字（如 `freshness: 168`），见 `options` 组 `hge_freshness_options`。CLI 默认 100 ly、至少 100 亿人口；使用默认值且正常完成但结果少于 `want` 时，先扩大到 200 ly，仍不足依次降到 10 亿、1 亿、1000 万、100 万并合并结果，足够时停止。响应里的 `criteria` 是实际使用的范围与人口档位，`fallback` 记录请求值、实际值和各回退阶段；停止或网络中断不触发回退。派系状态取自星系记录，不是实时信号刷点。
+- `search_hge`：`population`/`freshness` 可传选项标签，也可传等于某选项边界的数字（如 `freshness: 168`），见 `options` 组 `hge_freshness_options`。CLI 默认 50 ly、至少 100 亿人口；使用默认值且正常完成但结果少于 `want` 时，先扩大到 100 ly，仍不足依次降到 10 亿、1 亿、1000 万、100 万并合并结果，足够时停止。响应里的 `criteria` 是实际使用的范围与人口档位，`fallback` 记录请求值、实际值和各回退阶段；停止或网络中断不触发回退。派系状态取自星系记录，不是实时信号刷点。
   协作式停止时，HGE 会对已成功收到的当前页继续本地核验，直到达到 `want` 或处理完该页，不再请求新页，也不会发起新的材料商人核查。正在进行的请求仍可能延迟停止；外部强杀无法返回部分结果。
   服务端按星系阵营预筛选，本地再核验控制派系及其活跃状态；若星系阵营缺失或与控制派系记录不一致，可能漏掉候选。
-  省略 `radius` 才允许默认半径从 100 扩大到 200 ly；显式传入 `radius`（包括 `100`）时严格遵守指定范围，人口仍可在该范围内按规则回退。
+  省略 `radius` 才允许默认半径从 50 扩大到 100 ly；显式传入 `radius`（包括 `50`）时严格遵守指定范围，人口仍可在该范围内按规则回退。
   默认目标为 5 个候选星系；可显式指定 `want` 调整数量。
 - `search_engineer_shopping`：`purchases` 是要买齐的全部商品（"与"关系，不是"或"）；每项为 `{name, class?, rating?, weapon_mode?, discounted?（默认 true）, fresh_days?}`；`destination` 可用 `engineer_destinations` 条目或星系名。
 - `search_waypoint_route`：只在已查询的候选池内优化，不是全银河最优；各组候选池完整性见 `coverage.pools`，池完整但无路仍返回 `ok`。
@@ -109,5 +116,6 @@ HGE 额外记录人口／半径阶段、候选分页进度，以及请求开始�
 - `search_full_outfitting`：筛选已保存的本地快照；结果只证明"快照名单已筛完"，不证明实时库存。`refresh: true` 会先重建快照（耗时长、需网络）。
   重建时仍扫描原有 Sol 范围，另单独查询 Colonia 的 Jaques Station，不扫描 Colonia 周边。该站仅作为候选，仍按实际库存记录和全部筛选条件核验，不保证必然命中；单站查询失败时保留旧快照。已有快照将在下次成功重建时加入该站。
 - `search_pve`：`coverage` 区分 `confirmed_res`（明确 RES）与星环推定的 `inferred_res`；逐行标注地点证据。
+- `search_carrier_parking`：输入 `{"reference":"Sol"}`，默认 30 ly、最大 50 ly，默认只保留明确免许可星系；可用 `min_carriers`／`max_carriers` 按含边界的数量筛选。数量取自已收录站点类型；数量筛选时排除未知值，不是实时数量，也不能证明有空泊位。
 
 机器字段与错误码为英文；人类可读 `notes` 沿用搜索核心文本，目前为中文。

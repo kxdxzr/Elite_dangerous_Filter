@@ -445,7 +445,7 @@ def search(criteria, want=100, max_pages=25, stop=None, progress=None, catalog=N
             base_scanned = result['scanned']
             base_hits = len(result['rows'])
             page, inspected, reported_scanned, pages_used = 1, 0, 0, 0
-            source_notes = []
+            source_notes = eng.SearchNotes()
             source_info = dict(name=stage, complete=False, scanned=0, pages=0, total=0)
             result['sources'].append(source_info)
 
@@ -547,7 +547,7 @@ def search(criteria, want=100, max_pages=25, stop=None, progress=None, catalog=N
                     notes=source_notes, row_filter=inspect, http=http)
                 source_info['total'] = total
                 result['scanned'] = base_scanned + scanned
-                source_info['complete'] = bool(source_notes and source_notes[-1] == '候选分页已取完')
+                source_info['complete'] = source_notes.status == eng.Status.EXHAUSTED
                 exhausted = exhausted and source_info['complete']
             except (urllib.error.URLError, TimeoutError, ValueError) as exc:
                 failure(exc)

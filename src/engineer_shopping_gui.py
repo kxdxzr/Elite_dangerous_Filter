@@ -1,14 +1,11 @@
 """Dedicated engineer-trip shopping window; all Tk access stays on the UI thread."""
-import csv
 import json
-import queue
-import threading
+from gui_tasks import WindowTasks
 import tkinter as tk
-from tkinter import filedialog
 
 import engineer_shopping as tool
 from engineer_destinations import CHOICES, destination_choice, destination_system
-from export_metadata import write_csv_provenance
+from result_table import export_csv, replace_rows
 from localized_tk import ttk, messagebox, Toplevel
 from powerplay_tool import POWERS, POWER_LABELS, normalize_power
 from station_discounts import MAX_RANK_WEAPON_DISCOUNTS, key
@@ -246,7 +243,8 @@ def open_window(app):
     horizontal.grid(row=1, column=0, sticky='ew')
     frame.rowconfigure(0, weight=1)
     frame.columnconfigure(0, weight=1)
-    events, stop = queue.Queue(), threading.Event()
+    tasks = WindowTasks(win)
+    events, stop = tasks.events, tasks.stop
     state = dict(busy=False, result=None)
 
     def criteria():
@@ -273,9 +271,7 @@ def open_window(app):
         for key, title in zip(columns, headers):
             tree.heading(key, text=title)
             tree.column(key, width=190, minwidth=80, stretch=False)
-        tree.delete(*tree.get_children())
-        for index, values in enumerate(records):
-            tree.insert('', 'end', iid=str(index), values=values)
+        replace_rows(tree, records)
         result = state['result']
         if result:
             notes = app.localizer.message('shopping.separator').join(app.localizer.tr(note) for note in result['notes'])
@@ -299,28 +295,15 @@ def open_window(app):
         bar.start()
 
         def worker():
-            try:
-                result = tool.search(conditions, want=want, max_pages=pages, stop=stop,
-                                     progress=lambda text, detail=None: events.put(('progress', text)))
-                events.put(('done', result))
-            except Exception as exc:
-                events.put(('error', str(exc)))
-        threading.Thread(target=worker, daemon=True).start()
+            result = tool.search(conditions, want=want, max_pages=pages, stop=stop,
+                                 progress=lambda text, detail=None: events.put(('progress', text)))
+            events.put(('done', result))
+        tasks.start(worker)
 
     def export():
         if not state['result']:
             return
-        path = filedialog.asksaveasfilename(parent=win, defaultextension='.csv', filetypes=[('CSV', '*.csv')])
-        if path:
-            try:
-                headers, records = table()
-                with open(path, 'w', newline='', encoding='utf-8-sig') as file:
-                    writer = csv.writer(file)
-                    write_csv_provenance(writer, len(headers), app.localizer.language)
-                    writer.writerow(headers)
-                    writer.writerows(records)
-            except OSError as exc:
-                messagebox.showerror('导出失败', str(exc), parent=win)
+        export_csv(win, app.localizer.language, table)
 
     def copy(key):
         from result_copy import copy_result
@@ -334,35 +317,24 @@ def open_window(app):
     ttk.Button(actions, text='复制站名', command=lambda: copy('name')).pack(side='left', padx=4)
     ttk.Button(actions, text='导出CSV', command=export).pack(side='left', padx=4)
     tree.bind('<Double-1>', lambda event: copy('system_name'))
-    poll_id = None
 
-    def poll():
-        nonlocal poll_id
-        try:
-            while True:
-                event, data = events.get_nowait()
-                if event == 'progress':
-                    status.set(app.localizer.tr(data))
-                    continue
-                state['busy'] = False
-                search_button.configure(state='normal')
-                stop_button.configure(state='disabled')
-                bar.stop()
-                if event == 'error':
-                    status.set(data)
-                    messagebox.showerror('查询失败', data, parent=win)
-                else:
-                    state['result'] = data
-                    render()
-        except queue.Empty:
-            pass
-        poll_id = win.after(100, poll)
+    def handle_event(event, data):
+        if event == 'progress':
+            status.set(app.localizer.tr(data))
+            return
+        state['busy'] = False
+        search_button.configure(state='normal')
+        stop_button.configure(state='disabled')
+        bar.stop()
+        if event == 'error':
+            status.set(data)
+            messagebox.showerror('查询失败', data, parent=win)
+        else:
+            state['result'] = data
+            render()
 
     def destroyed(event):
         if event.widget is win:
-            stop.set()
-            if poll_id is not None:
-                win.after_cancel(poll_id)
             app.localizer.callbacks.discard(render)
 
     app.localizer.register(render)
@@ -372,5 +344,5 @@ def open_window(app):
     win.result_tree, win.search_state = tree, state
     win.purchase_rows, win.add_purchase, win.remove_purchase = purchase_rows, add_purchase, remove_purchase
     render()
-    poll()
+    tasks.listen(handle_event)
     return win

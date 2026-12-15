@@ -2,6 +2,7 @@ import copy
 import gzip
 import io
 import threading
+from search_status import Status, finish
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -394,7 +395,7 @@ class FullOutfittingTests(unittest.TestCase):
                 raise urllib.error.HTTPError('test', 500, 'Failed', {}, None)
             row = dict(self.row, id='success')
             self.assertTrue(kwargs['row_filter'](row))
-            kwargs['notes'].append('候选分页已取完')
+            finish(kwargs['notes'], Status.EXHAUSTED)
             return [row], 1, 1
 
         with patch.object(engine, 'search', side_effect=search):
@@ -411,7 +412,7 @@ class FullOutfittingTests(unittest.TestCase):
         def search(kind, conditions, **kwargs):
             calls.append(conditions)
             kwargs['progress']('fetch', dict(phase='fetch', page=0, scanned=0, total=0))
-            kwargs['notes'].append('候选分页已取完')
+            finish(kwargs['notes'], Status.EXHAUSTED)
             return [], 0, 0
 
         with patch.object(engine, 'search', side_effect=search):
@@ -502,7 +503,7 @@ class FullOutfittingTests(unittest.TestCase):
         reference = dict(name='Jameson Memorial', counted_as_hit=False, scope_eligible=False)
 
         def search(kind, conditions, **kwargs):
-            kwargs['notes'].append('候选分页已取完')
+            finish(kwargs['notes'], Status.EXHAUSTED)
             return [], 0, 0
 
         with patch.object(tool, 'reference_station', return_value=reference), \
@@ -548,7 +549,7 @@ class FullOutfittingTests(unittest.TestCase):
         def search(kind, conditions, **kwargs):
             self.assertFalse(kwargs['row_filter'](incomplete))
             self.assertFalse(kwargs['row_filter'](pending))
-            kwargs['notes'].append('候选分页已取完')
+            finish(kwargs['notes'], Status.EXHAUSTED)
             return [], 2, 2
 
         with patch.object(engine, 'search', side_effect=search):

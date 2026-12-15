@@ -324,7 +324,7 @@ class EngineerShoppingGuiTests(unittest.TestCase):
         self.assertEqual(win.search_state['result']['landing_pad'], 'L')
         self.assertNotIn('Distance to Edited (ly)', headers)
         output = mock_open()
-        with patch.object(ui.filedialog, 'asksaveasfilename', return_value='shopping.csv'), \
+        with patch('result_table.filedialog.asksaveasfilename', return_value='shopping.csv'), \
                 patch('builtins.open', output):
             win.export_csv()
         contents = ''.join(call.args[0] for call in output().write.call_args_list)

@@ -53,12 +53,8 @@ def _save_disk(d):
 
 
 def _http_json(url, timeout=30):
-    import request_control
-    req = urllib.request.Request(url, headers={"User-Agent": "elite-filter/1.0"})
-    def operation():
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    return request_control.request(url, operation)
+    from http_client import request_json
+    return request_json(url, timeout=timeout)
 
 
 def _norm_values(d):

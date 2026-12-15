@@ -322,7 +322,7 @@ class ColonisationTests(unittest.TestCase):
 
     def test_incomplete_body_pages_are_not_treated_as_absent(self):
         bodies = [dict(name=str(i), system_name='Candidate', id64=i) for i in range(500)]
-        with patch.object(tool.pve_cache, 'cached', side_effect=lambda k, fn, *a: (fn(), False)), \
+        with patch('pve_cache.cached', side_effect=lambda k, fn, *a: (fn(), False)), \
                 patch.object(tool.eng, '_http_json', return_value={'results': bodies}), self.assertRaises(ValueError):
             tool.load_bodies(['Candidate'])
 

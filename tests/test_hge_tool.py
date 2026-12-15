@@ -1,6 +1,7 @@
 import copy
 from datetime import datetime, timedelta, timezone
 import threading
+from search_status import Status
 import unittest
 from unittest.mock import patch
 from urllib.error import URLError
@@ -151,7 +152,7 @@ class HgeToolTests(unittest.TestCase):
         calls = []
         def once(criteria, **kwargs):
             calls.append((criteria.population, kwargs.get('population_upper')))
-            return dict(rows=[], scanned=1, total=1, notes=['候选分页已取完'],
+            return dict(rows=[], scanned=1, total=1, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                         fetched_at=NOW.isoformat(), criteria=criteria,
                         paused=False, error='', stopped=False)
         with patch.object(tool, '_search_once', side_effect=once):
@@ -167,6 +168,7 @@ class HgeToolTests(unittest.TestCase):
                 calls.append((criteria.radius, criteria.population, kwargs.get('radius_lower'),
                               kwargs.get('population_upper')))
                 return dict(rows=[], scanned=0, total=0,
+                            termination=Status.EXHAUSTED if complete else Status.LIMIT,
                             notes=['候选分页已取完'] if complete else ['达到翻页上限，检索未完成'],
                             fetched_at=NOW.isoformat(), criteria=criteria,
                             paused=False, error='', stopped=False)
@@ -192,7 +194,7 @@ class HgeToolTests(unittest.TestCase):
             rows = [first] if len(calls) == 1 else [first, second]
             for row in rows:
                 kwargs['on_results']([row])
-            return dict(rows=rows, scanned=len(rows), total=len(rows), notes=['候选分页已取完'],
+            return dict(rows=rows, scanned=len(rows), total=len(rows), termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                         fetched_at=NOW.isoformat(), criteria=criteria, paused=False, error='', stopped=False)
         events = []
         with patch.object(tool, '_search_once', side_effect=once):
@@ -208,7 +210,7 @@ class HgeToolTests(unittest.TestCase):
         def once(criteria, **kwargs):
             calls.append(kwargs)
             rows = [first] if len(calls) == 1 else [second]
-            return dict(rows=rows, scanned=1, total=1, notes=['候选分页已取完'],
+            return dict(rows=rows, scanned=1, total=1, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                         fetched_at=NOW.isoformat(), criteria=criteria, paused=False, error='', stopped=False)
         with patch.object(tool, '_search_once', side_effect=once):
             result = tool.search(tool.Criteria(want=2), now=NOW)
@@ -476,7 +478,7 @@ class HgeToolTests(unittest.TestCase):
 
     def test_fallback_error_is_surfaced_on_combined_result(self):
         with patch.object(tool, '_search_once', side_effect=[
-            dict(rows=[], total=0, scanned=0, complete=True, notes=['候选分页已取完'],
+            dict(rows=[], total=0, scanned=0, complete=True, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                  stopped=False, paused=False, error=None),
             RuntimeError('fallback boom'),
         ]):

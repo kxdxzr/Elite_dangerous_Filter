@@ -212,8 +212,8 @@ def clean(item):
 
 def download_archive():
     url = f'https://codeload.github.com/EDCD/coriolis-data/tar.gz/{REVISION}'
-    with urllib.request.urlopen(url, timeout=60) as response:
-        content = response.read(16 * 1024 * 1024 + 1)
+    from http_client import read_bytes
+    content = read_bytes(url, timeout=60, limit=16 * 1024 * 1024, opener=urllib.request.urlopen)
     if len(content) > 16 * 1024 * 1024:
         raise ValueError('配件目录响应过大')
     return content

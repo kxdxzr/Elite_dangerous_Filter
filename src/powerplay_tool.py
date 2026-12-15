@@ -101,7 +101,7 @@ def search_powerplay(reference="Ngurii", power="A. Lavigny-Duval", all_powers=Fa
         return stop is not None and stop.is_set()
 
     def collect(powers, arrival):
-        notes, corrections = [], []
+        notes, corrections = eng.SearchNotes(), []
         prefix = f"≤{arrival} Ls，{len(powers)} 个势力"
 
         def report(message, detail=None):
@@ -178,7 +178,7 @@ def search_powerplay(reference="Ngurii", power="A. Lavigny-Duval", all_powers=Fa
                 groups[p]["rows"].append(item)
         info["unverifiable"] += unverifiable
         # 缺少关键字段不能据此确认无结果，也不能触发距离回退。
-        complete = ("候选分页已取完" in notes and not unverifiable and not route_unknown and not cancelled()
+        complete = (notes.status == eng.Status.EXHAUSTED and not unverifiable and not route_unknown and not cancelled()
                     and not any("缺少本地复核字段" in n for n in notes))
         for p in powers:
             group = groups[p]

@@ -143,7 +143,7 @@ class FullOutfittingGuiTests(unittest.TestCase):
         win.session_variables['radius'].set('100')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'result.csv'
-            with patch('full_outfitting_gui.filedialog.asksaveasfilename', return_value=str(path)):
+            with patch('result_table.filedialog.asksaveasfilename', return_value=str(path)):
                 win.export_csv()
             with path.open(encoding='utf-8-sig', newline='') as file:
                 rows = list(csv.reader(file))
@@ -191,7 +191,7 @@ class FullOutfittingGuiTests(unittest.TestCase):
         self.assertEqual(win.search_state['result']['errors'][0]['page'], 2)
         error.assert_not_called()
         with patch('full_outfitting_gui.messagebox.askyesno', return_value=False) as confirm, \
-                patch('full_outfitting_gui.filedialog.asksaveasfilename') as path:
+                patch('result_table.filedialog.asksaveasfilename') as path:
             win.export_csv()
         confirm.assert_called_once()
         path.assert_not_called()

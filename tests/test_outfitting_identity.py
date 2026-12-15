@@ -1,3 +1,4 @@
+from search_status import Status, finish
 import unittest
 import urllib.parse
 from unittest.mock import patch
@@ -108,7 +109,7 @@ class OutfittingIdentityTests(unittest.TestCase):
             named = any(item.get('field') == 'name' for item in conditions)
             row = dict(stations['123' if named else '456'])
             self.assertTrue(kwargs['row_filter'](row))
-            kwargs['notes'].append('候选分页已取完')
+            finish(kwargs['notes'], Status.EXHAUSTED)
             return [row], 1, 1
 
         with patch.object(engine, 'search', side_effect=search), patch.object(engine, '_http_json', side_effect=http) as fetch:

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from search_status import Status, finish
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -15,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src', 'agent_tools'))
 import agent_cli
 import agent_tool
+from agent_tools import handlers
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src')
 
@@ -33,22 +35,91 @@ def fake_search(kind, conditions, *, want, max_pages, stop=None,
     if corrections is not None:
         corrections.append(('Sol', 'Sol'))
     if notes is not None:
-        notes.append('候选分页已取完')
+        finish(notes, Status.EXHAUSTED)
     rows = [dict(name=f'System {i}', population=1000 + i, distance=10.0 + i,
                  nan_field=math.nan) for i in range(want + 3)]
     return rows, 500, 42
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_small_cli_search_stops_early_and_respects_fixed_paging(self):
+        calls = []
+
+        def fetch(url, payload, **kwargs):
+            size = payload['size']
+            calls.append((payload['page'], size))
+            return {'count': 2000, 'results': [
+                dict(id64=i + 1, name=f'S{i}', x=1, y=0, z=0) for i in range(size)]}
+
+        args = dict(want=5, conditions=[dict(type='distance', ref_system='Sol', max_ly=10)])
+        with patch.object(handlers.eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+             patch.object(handlers.eng, '_http_json', side_effect=fetch):
+            for options in ({}, {'page_size': 33}, {'max_pages': 1}):
+                response = run('search_systems', dict(args, **options))
+                self.assertEqual(response['status'], 'ok')
+                self.assertEqual(len(response['results']), 5)
+        self.assertEqual(calls, [(0, 500), (0, 33), (0, 500)])
+
+    def test_fixed_pages_do_not_skip_or_repeat_offsets_after_local_rejections(self):
+        for want in (5, 100, 200):
+            offsets = []
+            pages = []
+
+            def fetch(url, payload, **kwargs):
+                size = payload['size']
+                start = payload['page'] * size
+                pages.append((payload['page'], size))
+                indexes = range(start, start + size)
+                offsets.extend(indexes)
+                return {'count': 2000, 'results': [
+                    dict(id64=i + 1, name=f'S{i}', x=20 if i < 501 else 1, y=0, z=0)
+                    for i in indexes]}
+
+            args = dict(want=want, conditions=[dict(type='distance', ref_system='Sol', max_ly=10)])
+            with self.subTest(want=want), \
+                 patch.object(handlers.eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+                 patch.object(handlers.eng, '_http_json', side_effect=fetch):
+                response = run('search_systems', args)
+                self.assertEqual(offsets, list(range(1000)))
+                self.assertEqual(pages, [(0, 500), (1, 500)])
+                self.assertEqual(response['results'][0]['name'], 'S501')
+                self.assertEqual(len(response['results']), want)
+
+    def test_repeated_page_and_target_are_independent_of_note_text(self):
+        from search_status import MESSAGES
+        row = dict(name='Example', id64=17, x=1, y=0, z=0, stations=[{'name': 'Port'}])
+        args = dict(page_size=1, conditions=[dict(type='distance', ref_system='Sol', max_ly=10)])
+        with patch.object(handlers.eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+             patch.object(handlers.eng, '_http_json', return_value={'count': 20, 'results': [row]}), \
+             patch.dict(MESSAGES, {Status.DUPLICATE: '候选分页已取完', Status.TARGET: 'changed'}):
+            partial = run('search_systems', args, output='compact')
+            success = run('search_systems', dict(args, want=1))
+            projected = run('search_systems', dict(args, want=1), output='compact',
+                            limits={'fields': ['stations']})
+        self.assertEqual(partial['status'], 'partial')
+        self.assertEqual(partial['coverage']['termination'], 'duplicate_page')
+        self.assertNotIn('stations', partial['results'][0])
+        self.assertEqual(success['status'], 'ok')
+        self.assertTrue(success['coverage']['target_reached'])
+        self.assertFalse(success['coverage']['pages_exhausted'])
+        self.assertEqual(success['results'][0]['stations'], row['stations'])
+        self.assertEqual(projected['results'], [{'stations': row['stations']}])
+
+    def test_output_validation_and_upstream_json_error(self):
+        self.assertEqual(run('capabilities', output='invalid')['error']['code'], 'invalid_request')
+        with patch.object(handlers.eng, 'resolve_ref', side_effect=json.JSONDecodeError('bad', '', 0)):
+            response = run('resolve_system', {'name': 'Sol'})
+        self.assertEqual(response['error']['code'], 'operation_failed')
+
     def test_hge_stream_projects_and_limits_candidates(self):
         observed = []
         def fake_search(criteria, **kwargs):
             rows = [{'name': 'First', 'population': 7}, {'name': 'Second', 'population': 8}]
             for row in rows:
                 kwargs['on_results']([row])
-            return dict(rows=rows, notes=['已达到所需结果数，返回首批命中'], scanned=2,
+            return dict(rows=rows, termination=Status.TARGET, notes=['已达到所需结果数，返回首批命中'], scanned=2,
                         total=2, criteria=criteria, stopped=False, paused=False, error='')
-        with patch.object(agent_cli.hge_tool, 'search', side_effect=fake_search):
+        with patch.object(handlers.hge_tool, 'search', side_effect=fake_search):
             result = agent_cli.run_request(
                 request('search_hge', {'reference': 'Sol'},
                         limits={'fields': ['name'], 'return_rows': 1}),
@@ -83,7 +154,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(response['interface_version'], '1')
         self.assertEqual(response['application_version'], agent_cli.app_metadata.PROJECT_VERSION)
         names = [item['name'] for item in response['operations']]
-        self.assertEqual(len(names), 19)
+        self.assertEqual(len(names), 20)
+        self.assertIn('search_carrier_parking', names)
         self.assertIn('search_technology_brokers', names)
         self.assertIn('search_material_traders', names)
         self.assertIn('refresh_material_traders', names)
@@ -134,7 +206,7 @@ class ProtocolTests(unittest.TestCase):
                        dict(deadline_seconds=0), dict(deadline_seconds=90000),
                        dict(fields=[]), dict(fields=['name', 3])):
             with self.subTest(limits=limits), \
-                    patch('agent_cli.eng.search') as never:
+                    patch('agent_tools.handlers.eng.search') as never:
                 response = agent_cli.run_request(
                     request('search_systems', dict(conditions=[dict(type='distance',
                                                                     ref_system='Sol', max_ly=10)]),
@@ -144,8 +216,8 @@ class ProtocolTests(unittest.TestCase):
                 never.assert_not_called()
 
     def test_generic_search_projects_fields_and_truncates(self):
-        with patch('agent_cli.eng.normalize_conditions', lambda kind, c: c), \
-                patch('agent_cli.eng.search', fake_search):
+        with patch('agent_tools.handlers.eng.normalize_conditions', lambda kind, c: c), \
+                patch('agent_tools.handlers.eng.search', fake_search):
             response = run('search_systems',
                            dict(conditions=[dict(type='distance', ref_system='Sol', max_ly=10)]),
                            limits=dict(return_rows=3, fields=['name', 'distance']))
@@ -158,12 +230,61 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(response['coverage']['complete'])
         self.assertEqual(response['kind'], 'systems')
 
+    def test_carrier_parking_real_engine_counts_filters_and_limits(self):
+        records = [
+            dict(name='Near', id64=1, x=1, y=0, z=0, needs_permit=False,
+                 stations=[dict(type='Drake-Class Carrier'), dict(type='Settlement')]),
+            dict(name='Unknown', id64=2, x=2, y=0, z=0, needs_permit=False, stations=[{}]),
+            dict(name='Permit', id64=3, x=3, y=0, z=0, needs_permit=True, stations=[]),
+        ]
+        with patch.object(handlers.eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+             patch.object(handlers.eng, '_http_json', return_value={'count': 3, 'results': records}):
+            response = run('search_carrier_parking', {'reference': 'Sol'},
+                           limits={'return_rows': 1, 'fields': ['name', '_carrier_count']})
+            bounded = run('search_carrier_parking',
+                          {'reference': 'Sol', 'min_carriers': 1, 'max_carriers': 1})
+        self.assertEqual(response['status'], 'ok')
+        self.assertEqual(response['radius'], 30)
+        self.assertEqual(response['results'], [{'name': 'Near', '_carrier_count': 1}])
+        self.assertEqual(response['coverage']['unknown'], 1)
+        self.assertEqual(response['coverage']['matched'], 2)
+        self.assertTrue(response['coverage']['truncated'])
+        self.assertEqual([row['name'] for row in bounded['results']], ['Near'])
+        self.assertIn('not live', ' '.join(response['notes']))
+
+    def test_carrier_parking_input_and_incomplete_status(self):
+        for args in ({}, {'reference': None}, {'reference': 'Sol', 'radius': 51},
+                     {'reference': 'Sol', 'radius': '30'}, {'reference': 'Sol', 'exclude_permit': 'false'},
+                     {'reference': 'Sol', 'min_carriers': -1},
+                     {'reference': 'Sol', 'min_carriers': 2, 'max_carriers': 1}):
+            with self.subTest(args=args), patch.object(handlers.eng, '_http_json') as http:
+                response = run('search_carrier_parking', args)
+                self.assertEqual(response['error']['code'], 'invalid_request')
+                http.assert_not_called()
+        info = dict(reference='Sol', radius=30, scanned=500, total=10000,
+                    complete=False, unknown=1, notes=['page limit'], corrections=[])
+        with patch.object(handlers.eng, 'carrier_parking_search', return_value=(info, [])):
+            response = run('search_carrier_parking', {'reference': 'Sol'})
+        self.assertEqual(response['status'], 'partial')
+        self.assertFalse(response['coverage']['complete'])
+
+    def test_carrier_parking_cancelled_retains_results(self):
+        def stopped(reference, **kwargs):
+            kwargs['stop'].set()
+            return (dict(reference=reference, radius=30, scanned=1, total=2, complete=False,
+                         unknown=0, notes=[], corrections=[]), [{'name': 'A', '_carrier_count': 0}])
+        with patch.object(handlers.eng, 'carrier_parking_search', side_effect=stopped):
+            response = run('search_carrier_parking', {'reference': 'Sol'})
+        self.assertEqual(response['status'], 'cancelled')
+        self.assertEqual(response['results'][0]['name'], 'A')
+        self.assertFalse(response['coverage']['complete'])
+
     def test_material_traders_project_fields_and_truncate(self):
         rows = [dict(name=kind + ' Port', material_trader=kind, distance=index)
                 for index, kind in enumerate(('Raw', 'Manufactured', 'Encoded'))]
         snapshot = dict(saved=3)
         data = dict(reference='Sol', corrected=False, rows=rows, metadata=snapshot)
-        with patch.object(agent_cli.material_traders, 'search', return_value=data) as search:
+        with patch.object(handlers.material_traders, 'search', return_value=data) as search:
             response = run('search_material_traders', dict(reference='Sol'),
                            limits=dict(return_rows=1, fields=['name', 'missing']))
         search.assert_called_once_with('Sol', 200)
@@ -181,7 +302,7 @@ class ProtocolTests(unittest.TestCase):
                 for kind in ('Raw', 'Manufactured', 'Encoded')]
         for source_rows in (rows, []):
             with self.subTest(rows=len(source_rows)), \
-                    patch.object(agent_cli.material_traders, 'search', return_value=dict(
+                    patch.object(handlers.material_traders, 'search', return_value=dict(
                         reference='Sol', corrected=False, rows=source_rows, metadata={})):
                 response = run('search_material_traders', dict(reference='Sol'),
                                limits=dict(return_rows=3))
@@ -192,11 +313,11 @@ class ProtocolTests(unittest.TestCase):
 
     def test_generic_search_reports_partial_on_page_limit(self):
         def partial_search(kind, conditions, *, notes=None, **kwargs):
-            notes.append('达到翻页上限，检索未完成；当前命中数不是全库结果数')
+            finish(notes, Status.LIMIT)
             return [], 0, 0
 
-        with patch('agent_cli.eng.normalize_conditions', lambda kind, c: c), \
-                patch('agent_cli.eng.search', partial_search):
+        with patch('agent_tools.handlers.eng.normalize_conditions', lambda kind, c: c), \
+                patch('agent_tools.handlers.eng.search', partial_search):
             response = run('search_stations',
                            dict(conditions=[dict(type='distance', ref_system='Sol', max_ly=10)]))
         self.assertEqual(response['status'], 'partial')
@@ -205,19 +326,19 @@ class ProtocolTests(unittest.TestCase):
     def test_generic_search_reports_cancelled_on_stop(self):
         def stopped_search(kind, conditions, *, stop=None, notes=None, **kwargs):
             stop.set()
-            notes.append('已手动停止')
+            finish(notes, Status.CANCELLED)
             return [], 0, 0
 
-        with patch('agent_cli.eng.normalize_conditions', lambda kind, c: c), \
-                patch('agent_cli.eng.search', stopped_search):
+        with patch('agent_tools.handlers.eng.normalize_conditions', lambda kind, c: c), \
+                patch('agent_tools.handlers.eng.search', stopped_search):
             response = run('search_stations',
                            dict(conditions=[dict(type='distance', ref_system='Sol', max_ly=10)]))
         self.assertEqual(response['status'], 'cancelled')
         self.assertIn('verified hits', response['coverage']['reason'])
 
     def test_non_finite_floats_are_nulled(self):
-        with patch('agent_cli.eng.normalize_conditions', lambda kind, c: c), \
-                patch('agent_cli.eng.search', fake_search):
+        with patch('agent_tools.handlers.eng.normalize_conditions', lambda kind, c: c), \
+                patch('agent_tools.handlers.eng.search', fake_search):
             response = run('search_systems',
                            dict(conditions=[dict(type='distance', ref_system='Sol', max_ly=10)]),
                            limits=dict(return_rows=1))
@@ -227,7 +348,7 @@ class ProtocolTests(unittest.TestCase):
     def test_invalid_conditions_are_invalid_requests(self):
         for arguments in (dict(), dict(conditions=[]), dict(conditions='distance')):
             with self.subTest(arguments=arguments), \
-                    patch('agent_cli.eng.search') as never:
+                    patch('agent_tools.handlers.eng.search') as never:
                 response = run('search_systems', arguments)
                 self.assertEqual(response['error']['code'], 'invalid_request')
                 never.assert_not_called()
@@ -249,8 +370,8 @@ class ProtocolTests(unittest.TestCase):
             started.wait(5)
             deadline.set()
 
-        with patch('agent_cli.journal_location.read_current_system', gated_read), \
-                patch('agent_cli.journal_location.default_directory', lambda: 'nowhere'):
+        with patch('agent_tools.handlers.journal_location.read_current_system', gated_read), \
+                patch('agent_tools.handlers.journal_location.default_directory', lambda: 'nowhere'):
             timer = threading.Timer(0.2, on_timer)
             timer.start()
             try:
@@ -264,7 +385,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_network_failure_is_retryable_operation_failed(self):
         import urllib.error
-        with patch('agent_cli.eng.resolve_ref',
+        with patch('agent_tools.handlers.eng.resolve_ref',
                    lambda name: (_ for _ in ()).throw(urllib.error.URLError('down'))):
             response = run('resolve_system', dict(name='Sol'))
         self.assertEqual(response['status'], 'error')
@@ -273,7 +394,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(response['error']['exception_type'], 'URLError')
 
     def test_resolve_system_returns_coordinates(self):
-        with patch('agent_cli.eng.resolve_ref', lambda name: ('Sol', (0.0, 1.0, 2.0), True)):
+        with patch('agent_tools.handlers.eng.resolve_ref', lambda name: ('Sol', (0.0, 1.0, 2.0), True)):
             response = run('resolve_system', dict(name='sol'))
         self.assertEqual(response['status'], 'ok')
         self.assertEqual(response['system'], 'Sol')
@@ -284,7 +405,7 @@ class ProtocolTests(unittest.TestCase):
     def test_read_current_system_reports_journal_evidence(self):
         location = SimpleNamespace(system='Sol', timestamp='2026-11-10T17:33:11Z',
                                    filename='Journal.01.log')
-        with patch('agent_cli.journal_location.read_current_system',
+        with patch('agent_tools.handlers.journal_location.read_current_system',
                    side_effect=lambda directory: location) as reader:
             response = run('read_current_system', dict(directory='D:/Games'))
         reader.assert_called_once_with('D:/Games')
@@ -295,8 +416,8 @@ class ProtocolTests(unittest.TestCase):
 
 class SearchAdapterTests(unittest.TestCase):
     def search(self, arguments, **extra):
-        with patch('agent_cli.eng.normalize_conditions', lambda kind, c: c), \
-                patch('agent_cli.eng.search', fake_search):
+        with patch('agent_tools.handlers.eng.normalize_conditions', lambda kind, c: c), \
+                patch('agent_tools.handlers.eng.search', fake_search):
             return run('search_systems', arguments, **extra)
 
     def test_conditions_echoed_in_response(self):
@@ -316,7 +437,7 @@ class ToolAdapterTests(unittest.TestCase):
         def search(criteria, stop=None):
             seen.append(criteria)
             return info, []
-        with patch('agent_cli.pve_tool.search', side_effect=search):
+        with patch('agent_tools.handlers.pve_tool.search', side_effect=search):
             default = run('search_pve', dict(reference='Sol'))
             explicit = run('search_pve', dict(reference='Sol', radius=0, min_factions=0,
                                                min_federation=2, min_empire=1))
@@ -332,7 +453,7 @@ class ToolAdapterTests(unittest.TestCase):
     def test_pve_complete_scan(self):
         info = dict(complete=True, scanned=7, mode='missions', confirmed_res=3,
                     inferred_res=1, hits=2, notes=['ok'], errors=[])
-        with patch('agent_cli.pve_tool.search', lambda criteria, stop=None: (info, [dict(source='A', site_evidence='res')])):
+        with patch('agent_tools.handlers.pve_tool.search', lambda criteria, stop=None: (info, [dict(source='A', site_evidence='res')])):
             response = run('search_pve', dict(reference='Sol', radius=30))
         self.assertEqual(response['status'], 'ok')
         self.assertTrue(response['coverage']['complete'])
@@ -349,7 +470,7 @@ class ToolAdapterTests(unittest.TestCase):
         def search(criteria, stop=None):
             captured.append(criteria)
             return dict(complete=True, scanned=4, mode='RES + Unknown', notes=[], errors=[]), rows
-        with patch('agent_cli.pve_tool.search', side_effect=search):
+        with patch('agent_tools.handlers.pve_tool.search', side_effect=search):
             response = run('search_pve', dict(reference='Sol'))
         self.assertFalse(captured[0].cnb_fallback)
         self.assertEqual([row['source'] for row in response['results']], ['A', 'B'])
@@ -363,7 +484,7 @@ class ToolAdapterTests(unittest.TestCase):
         def search(criteria, stop=None):
             captured.append(criteria)
             return dict(complete=True, scanned=2, mode='Unknown', notes=[], errors=[]), rows
-        with patch('agent_cli.pve_tool.search', side_effect=search):
+        with patch('agent_tools.handlers.pve_tool.search', side_effect=search):
             response = run('search_pve', dict(reference='Sol', include_unknown=True, cnb_fallback=True))
         self.assertTrue(captured[0].cnb_fallback)
         self.assertEqual(response['results'], rows)
@@ -374,19 +495,19 @@ class ToolAdapterTests(unittest.TestCase):
             stop.set()
             return dict(complete=False, scanned=1, mode='missions', notes=[], errors=[]), []
 
-        with patch('agent_cli.pve_tool.search', stopped):
+        with patch('agent_tools.handlers.pve_tool.search', stopped):
             response = run('search_pve', dict(reference='Sol'))
         self.assertEqual(response['status'], 'cancelled')
 
     def test_hge_accepts_numeric_option_bounds(self):
         tables = dict(POPULATION_OPTIONS={'不限': None, '最少1万': 10000},
                       FRESHNESS_OPTIONS={'不限': None, '近1天': 24})
-        result = dict(rows=[dict(name='X')], total=1, scanned=2, notes=['候选分页已取完'],
+        result = dict(rows=[dict(name='X')], total=1, scanned=2, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                       fetched_at='2026-11-10T00:00:00Z', paused=False, error='', stopped=False)
         captured = {}
-        with patch('agent_cli.hge_tool.POPULATION_OPTIONS', tables['POPULATION_OPTIONS']), \
-                patch('agent_cli.hge_tool.FRESHNESS_OPTIONS', tables['FRESHNESS_OPTIONS']), \
-                patch('agent_cli.hge_tool.search',
+        with patch('agent_tools.handlers.hge_tool.POPULATION_OPTIONS', tables['POPULATION_OPTIONS']), \
+                patch('agent_tools.handlers.hge_tool.FRESHNESS_OPTIONS', tables['FRESHNESS_OPTIONS']), \
+                patch('agent_tools.handlers.hge_tool.search',
                       lambda criteria, stop=None, **kwargs: captured.update(criteria=criteria) or result):
             response = run('search_hge', dict(reference='Sol', radius=50,
                                               population=10000, freshness=24))
@@ -397,44 +518,44 @@ class ToolAdapterTests(unittest.TestCase):
     def test_hge_defaults_and_reports_fallback_ladder(self):
         requested = {}
         result = dict(rows=[], total=0, scanned=0,
-                      notes=['100 ly 内结果不足，已扩大到 200 ly',
-                             '200 ly 内人口至少 1000 万的结果不足，已回退到至少 100 万',
+                      termination=Status.EXHAUSTED, notes=['50 ly 内结果不足，已扩大到 100 ly',
+                             '100 ly 内人口至少 1000 万的结果不足，已回退到至少 100 万',
                              '候选分页已取完'],
                       fetched_at='2026-11-10T00:00:00Z', paused=False, error='', stopped=False,
-                      criteria=agent_cli.hge_tool.Criteria(
-                          radius=200.0, population='至少 100 万'),
+                      criteria=handlers.hge_tool.Criteria(
+                          radius=100.0, population='至少 100 万'),
                       fallback=dict(requested_population='至少 100 亿',
                                     applied_population='至少 100 万',
-                                     requested_radius=100, applied_radius=200.0,
+                                     requested_radius=50, applied_radius=100.0,
                                     requested_want=100, primary_hits=0, primary_scanned=0,
-                                     stages=[dict(radius=200.0, population='至少 100 亿'),
-                                             dict(radius=200.0, population='至少 10 亿'),
-                                             dict(radius=200.0, population='至少 1 亿'),
-                                             dict(radius=200.0, population='至少 1000 万'),
-                                             dict(radius=200.0, population='至少 100 万')]))
-        with patch('agent_cli.hge_tool.search',
+                                     stages=[dict(radius=100.0, population='至少 100 亿'),
+                                             dict(radius=100.0, population='至少 10 亿'),
+                                             dict(radius=100.0, population='至少 1 亿'),
+                                             dict(radius=100.0, population='至少 1000 万'),
+                                             dict(radius=100.0, population='至少 100 万')]))
+        with patch('agent_tools.handlers.hge_tool.search',
                    lambda criteria, **kwargs: requested.update(criteria=criteria, **kwargs) or result):
             response = run('search_hge', dict(reference='Sol'))
         self.assertEqual(response['status'], 'ok')
-        self.assertEqual(requested['criteria'].radius, 100)
+        self.assertEqual(requested['criteria'].radius, 50)
         self.assertEqual(requested['criteria'].want, 5)
-        self.assertEqual(requested['fallback_radius'], 200)
-        self.assertEqual(requested['fallback_from_radius'], 100)
+        self.assertEqual(requested['fallback_radius'], 100)
+        self.assertEqual(requested['fallback_from_radius'], 50)
         self.assertEqual(requested['criteria'].population, '至少 100 亿')
-        self.assertEqual(response['criteria']['radius'], 200.0)
+        self.assertEqual(response['criteria']['radius'], 100.0)
         self.assertEqual(response['criteria']['population'], '至少 100 万')
-        self.assertEqual(response['fallback']['requested_radius'], 100)
-        self.assertEqual(response['fallback']['applied_radius'], 200.0)
+        self.assertEqual(response['fallback']['requested_radius'], 50)
+        self.assertEqual(response['fallback']['applied_radius'], 100.0)
         self.assertEqual(response['fallback']['requested_population'], '至少 100 亿')
 
     def test_hge_explicit_100_is_strict_but_omitted_radius_can_expand(self):
         calls = []
         def once(criteria, **kwargs):
             calls.append((criteria.radius, criteria.population))
-            return dict(rows=[], scanned=0, total=0, notes=['候选分页已取完'],
+            return dict(rows=[], scanned=0, total=0, termination=Status.EXHAUSTED, notes=['候选分页已取完'],
                         fetched_at='2026-11-10T00:00:00Z', criteria=criteria,
                         paused=False, error='', stopped=False)
-        with patch.object(agent_cli.hge_tool, '_search_once', side_effect=once):
+        with patch.object(handlers.hge_tool, '_search_once', side_effect=once):
             explicit = run('search_hge', {'reference': 'Sol', 'radius': 100, 'want': 1})
             explicit_calls = list(calls)
             calls.clear()
@@ -444,14 +565,14 @@ class ToolAdapterTests(unittest.TestCase):
         self.assertTrue(all(radius == 100 for radius, _ in explicit_calls))
         self.assertEqual([population for _, population in explicit_calls],
                          ['至少 100 亿', '至少 10 亿', '至少 1 亿', '至少 1000 万', '至少 100 万'])
-        self.assertEqual(default_calls, [(100, '至少 100 亿'), (200, '至少 100 亿'),
-                                         (200, '至少 10 亿'), (200, '至少 1 亿'),
-                                         (200, '至少 1000 万'), (200, '至少 100 万')])
-        self.assertEqual(default['criteria']['radius'], 200)
+        self.assertEqual(default_calls, [(50, '至少 100 亿'), (100, '至少 100 亿'),
+                                         (100, '至少 10 亿'), (100, '至少 1 亿'),
+                                         (100, '至少 1000 万'), (100, '至少 100 万')])
+        self.assertEqual(default['criteria']['radius'], 100)
 
     def test_hge_rejects_unmatched_numeric_option(self):
-        with patch('agent_cli.hge_tool.POPULATION_OPTIONS', {'不限': None}), \
-                patch('agent_cli.hge_tool.FRESHNESS_OPTIONS', {'不限': None}):
+        with patch('agent_tools.handlers.hge_tool.POPULATION_OPTIONS', {'不限': None}), \
+                patch('agent_tools.handlers.hge_tool.FRESHNESS_OPTIONS', {'不限': None}):
             response = run('search_hge', dict(reference='Sol', radius=50, population=7))
         self.assertEqual(response['error']['code'], 'invalid_request')
         self.assertIn('hge_population_options', response['error']['message'])
@@ -461,11 +582,11 @@ class ToolAdapterTests(unittest.TestCase):
                                    jump_range=20.0, conditions=[], landing_pad='',
                                    pledged_power='', max_extra_jumps=1)
         result = dict(rows=[dict(name='X', _shopping_route=dict(total_jumps=1))],
-                      total=1, scanned=3, notes=['候选分页已取完'], stopped=False)
+                      total=1, scanned=3, termination=Status.EXHAUSTED, notes=['候选分页已取完'], stopped=False)
         captured = {}
-        with patch('agent_cli.engineer_shopping.build_criteria',
+        with patch('agent_tools.handlers.engineer_shopping.build_criteria',
                    lambda *a, **kw: captured.update(args=a, kwargs=kw) or criteria), \
-                patch('agent_cli.engineer_shopping.search',
+                patch('agent_tools.handlers.engineer_shopping.search',
                       lambda criteria, want, max_pages, stop=None:
                       captured.update(want=want) or result):
             response = run('search_engineer_shopping',
@@ -492,10 +613,10 @@ class ToolAdapterTests(unittest.TestCase):
                       criteria=dict(reference='Sol', radius=100.0),
                       catalog_revision='2026.1', snapshot_created_at='2026-11-01T00:00:00Z')
         captured = {}
-        with patch('agent_cli.full_outfitting.build_criteria',
+        with patch('agent_tools.handlers.full_outfitting.build_criteria',
                    lambda reference, radius, **options:
                    captured.update(reference=reference, radius=radius, options=options) or criteria), \
-                patch('agent_cli.outfitting_snapshot.search',
+                patch('agent_tools.handlers.outfitting_snapshot.search',
                       lambda criteria, want, max_pages, stop=None, refresh=False, progress=None:
                       captured.update(refresh=refresh, progress=progress) or result):
             response = run('search_full_outfitting',
@@ -515,8 +636,8 @@ class ToolAdapterTests(unittest.TestCase):
                       errors=[], criteria=dict(reference='Sol', radius=100.0))
         captured = {}
         callback = lambda message, details=None: None
-        with patch('agent_cli.full_outfitting.build_criteria', lambda *a, **kw: criteria), \
-                patch('agent_cli.outfitting_snapshot.search',
+        with patch('agent_tools.handlers.full_outfitting.build_criteria', lambda *a, **kw: criteria), \
+                patch('agent_tools.handlers.outfitting_snapshot.search',
                       lambda criteria, want, max_pages, stop=None, refresh=False, progress=None:
                       captured.update(progress=progress) or result):
             response = agent_cli.run_request(
@@ -535,10 +656,10 @@ class ToolAdapterTests(unittest.TestCase):
         result = dict(route=[dict(name='W1', leg_ly=5.0)], stops=1, total_ly=50.0,
                       direct_ly=40.0, extra_ly=10.0, final_leg_ly=5.0, missing=[],
                       endpoint_requirements=[], origin='Sol', destination='Deciat',
-                      notes=['1: 候选分页已取完', '2: 候选分页已取完'], groups=[{}, {}])
-        with patch('agent_cli.waypoint_route.Criteria',
+                      terminations=[Status.EXHAUSTED] * 2, notes=['1: 候选分页已取完', '2: 候选分页已取完'], groups=[{}, {}])
+        with patch('agent_tools.handlers.waypoint_route.Criteria',
                    lambda **kw: SimpleNamespace(validate=lambda: criteria)), \
-                patch('agent_cli.waypoint_route.search',
+                patch('agent_tools.handlers.waypoint_route.search',
                       lambda criteria, groups, stop=None: result):
             response = run('search_waypoint_route',
                            dict(origin='Sol', destination='Deciat',
@@ -552,11 +673,11 @@ class ToolAdapterTests(unittest.TestCase):
 
     def test_waypoint_route_no_route_over_complete_pools_is_ok(self):
         criteria = SimpleNamespace(origin='Sol', destination='Deciat')
-        result = dict(route=None, direct_ly=40.0, missing=[1], notes=['1: 候选分页已取完'],
+        result = dict(route=None, direct_ly=40.0, missing=[1], terminations=[Status.EXHAUSTED], notes=['1: 候选分页已取完'],
                       groups=[{}], origin='Sol', destination='Deciat')
-        with patch('agent_cli.waypoint_route.Criteria',
+        with patch('agent_tools.handlers.waypoint_route.Criteria',
                    lambda **kw: SimpleNamespace(validate=lambda: criteria)), \
-                patch('agent_cli.waypoint_route.search',
+                patch('agent_tools.handlers.waypoint_route.search',
                       lambda criteria, groups, stop=None: result):
             response = run('search_waypoint_route',
                            dict(origin='Sol', destination='Deciat',
@@ -570,9 +691,9 @@ class ToolAdapterTests(unittest.TestCase):
         result = dict(route=[dict(name='W1')], stops=1, total_ly=50.0, direct_ly=40.0,
                       extra_ly=10.0, missing=[], notes=['1: 达到翻页上限，检索未完成'],
                       groups=[{}], origin='Sol', destination='Deciat')
-        with patch('agent_cli.waypoint_route.Criteria',
+        with patch('agent_tools.handlers.waypoint_route.Criteria',
                    lambda **kw: SimpleNamespace(validate=lambda: criteria)), \
-                patch('agent_cli.waypoint_route.search',
+                patch('agent_tools.handlers.waypoint_route.search',
                       lambda criteria, groups, stop=None: result):
             response = run('search_waypoint_route',
                            dict(origin='Sol', destination='Deciat',
@@ -586,7 +707,7 @@ class ToolAdapterTests(unittest.TestCase):
 
     def test_waypoint_route_fixed_systems_are_complete_without_pagination(self):
         coords = {'A': (0, 0, 0), 'B': (10, 0, 0), 'X': (2, 0, 0), 'Y': (8, 0, 0)}
-        with patch.object(agent_cli.waypoint_route.eng, 'resolve_ref',
+        with patch.object(handlers.waypoint_route.eng, 'resolve_ref',
                           side_effect=lambda name: (name, coords[name], False)):
             response = run('search_waypoint_route', dict(
                 origin='A', destination='B', max_extra_ly=0,
@@ -600,7 +721,7 @@ class ToolAdapterTests(unittest.TestCase):
 
     def test_waypoint_route_destination_optional(self):
         coords = {'A': (0, 0, 0), 'X': (25, 0, 0)}
-        with patch.object(agent_cli.waypoint_route.eng, 'resolve_ref',
+        with patch.object(handlers.waypoint_route.eng, 'resolve_ref',
                           side_effect=lambda name: (name, coords[name], False)):
             response = run('search_waypoint_route', dict(
                 origin='A', max_extra_ly=0, groups=[dict(kind='fixed_system', system='X')]))
@@ -613,7 +734,7 @@ class ToolAdapterTests(unittest.TestCase):
     def test_colonisation_reports_unknown_records(self):
         info = dict(scanned=9, total=1000, complete=True, unknown=2,
                     reason='', value_field='estimated_mapping_value')
-        with patch('agent_cli.colonisation_tool.search',
+        with patch('agent_tools.handlers.colonisation_tool.search',
                    lambda criteria, stop=None: (info, [dict(name='Colonia')])):
             response = run('search_colonisation', dict(reference='Sol', radius=500))
         self.assertEqual(response['status'], 'ok')
@@ -624,7 +745,7 @@ class ToolAdapterTests(unittest.TestCase):
         info = dict(complete=True, scanned=11, unverifiable=0, notes=[], corrections=[])
         groups = {'A. Lavigny-Duval': dict(rows=[dict(name='Station')], status='standard')}
         captured = {}
-        with patch('agent_cli.powerplay_tool.search_powerplay',
+        with patch('agent_tools.handlers.powerplay_tool.search_powerplay',
                    lambda **kw: captured.update(kw) or (info, groups)):
             response = run('search_rare_goods', dict(reference='16 lyrae'))
         self.assertEqual(response['status'], 'ok')
@@ -636,7 +757,7 @@ class ToolAdapterTests(unittest.TestCase):
     def test_rare_goods_unknown_source_needs_opt_in(self):
         info = dict(complete=True, scanned=1, unverifiable=0, notes=[], corrections=[])
         groups = {'A. Lavigny-Duval': dict(rows=[], status='standard')}
-        with patch('agent_cli.powerplay_tool.search_powerplay',
+        with patch('agent_tools.handlers.powerplay_tool.search_powerplay',
                    return_value=(info, groups)) as never:
             response = run('search_rare_goods', dict(reference='Sol'))
             self.assertEqual(response['error']['code'], 'invalid_request')
@@ -652,7 +773,7 @@ class ToolAdapterTests(unittest.TestCase):
 
     def test_midpoint_reports_geometry(self):
         info = dict(a='Sol', b='Deciat', mid=(1.0, 2.0, 3.0), ab=654.2, complete=True)
-        with patch('agent_cli.eng.midpoint_search', lambda *a, **kw: (info, [dict(name='M')])):
+        with patch('agent_tools.handlers.eng.midpoint_search', lambda *a, **kw: (info, [dict(name='M')])):
             response = run('search_midpoint', dict(system_a='Sol', system_b='Deciat'))
         self.assertEqual(response['status'], 'ok')
         self.assertEqual(response['coverage']['midpoint'], [1.0, 2.0, 3.0])
@@ -666,16 +787,16 @@ class ToolAdapterTests(unittest.TestCase):
         def fake_midpoint(*args, **kwargs):
             seen['stop'] = kwargs.get('stop')
             return info, [dict(name='M')]
-        with patch('agent_cli.eng.midpoint_search', fake_midpoint):
+        with patch('agent_tools.handlers.eng.midpoint_search', fake_midpoint):
             ok = run('search_midpoint', dict(system_a='Sol', system_b='Deciat', populated_only=True))
         self.assertEqual(ok['status'], 'ok')
         self.assertIsNotNone(seen['stop'])
 
     def test_hge_fallback_error_marks_partial_and_incomplete(self):
         result = dict(rows=[], total=0, scanned=0, complete=True,
-                      notes=['候选分页已取完'], stopped=False, paused=False,
+                      termination=Status.EXHAUSTED, notes=['候选分页已取完'], stopped=False, paused=False,
                       error='fallback boom')
-        with patch('agent_cli.hge_tool.search', lambda *a, **kw: result):
+        with patch('agent_tools.handlers.hge_tool.search', lambda *a, **kw: result):
             response = run('search_hge', dict(material='imperial'))
         self.assertEqual(response['status'], 'partial')
         self.assertFalse(response['coverage']['complete'])
@@ -743,7 +864,7 @@ class ProcessTests(unittest.TestCase):
 
     def test_main_operation_failed_exits_two(self):
         path = self.write('request.json', json.dumps(request('resolve_system', dict(name='Sol'))))
-        with patch('agent_cli.eng.resolve_ref',
+        with patch('agent_tools.handlers.eng.resolve_ref',
                    lambda name: (_ for _ in ()).throw(TimeoutError('slow'))):
             code, text = self.output(['--input', path])
         self.assertEqual(code, 2)

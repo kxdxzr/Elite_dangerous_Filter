@@ -112,7 +112,7 @@ def route_metrics(origin, destination, point, jump_range):
 def search(criteria, want=100, max_pages=25, progress=None, stop=None):
     criteria = copy.deepcopy(criteria)
     conditions = criteria.conditions
-    notes, corrections = [], []
+    notes, corrections = eng.SearchNotes(), []
     if criteria.pledged_power:
         notes.append('个人优惠按满级假设计算，未核验实际等级或结算价。')
     cancelled = lambda: stop is not None and stop.is_set()
@@ -182,7 +182,8 @@ def search(criteria, want=100, max_pages=25, progress=None, stop=None):
 
     rows.sort(key=order)
     notes.append('跳数仅按距离估算，未验证实际航线；排序仅针对已取回的命中。')
-    result.update(rows=rows, total=total, scanned=scanned, stopped=cancelled())
+    result.update(rows=rows, total=total, scanned=scanned, stopped=cancelled(),
+                  termination=notes.status)
     return result
 
 

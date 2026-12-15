@@ -15,8 +15,8 @@ URL = f'https://raw.githubusercontent.com/EDCD/FDevIDs/{REVISION}/outfitting.csv
 
 
 def download_facts():
-    with urllib.request.urlopen(URL, timeout=60) as response:
-        body = response.read(2 * 1024 * 1024 + 1)
+    from http_client import read_bytes
+    body = read_bytes(URL, timeout=60, limit=2 * 1024 * 1024, opener=urllib.request.urlopen)
     if len(body) > 2 * 1024 * 1024:
         raise ValueError('配件身份目录响应过大')
     facts = []

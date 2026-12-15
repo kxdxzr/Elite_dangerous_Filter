@@ -2,8 +2,7 @@
 from copy import deepcopy
 from dataclasses import asdict
 import json
-import queue
-import threading
+from gui_tasks import WindowTasks
 import tkinter as tk
 
 from localized_tk import ttk, messagebox, Toplevel
@@ -69,8 +68,8 @@ def open_window(app):
         group_tree.column(key, width=width)
     group_tree.pack(fill='x', padx=12)
     state = dict(busy=False, result=None)
-    events, stop = queue.Queue(), threading.Event()
-    poll_id = None
+    tasks = WindowTasks(win)
+    events, stop = tasks.events, tasks.stop
     status = tk.StringVar(win, value='就绪')
 
     def tr(text):
@@ -219,13 +218,10 @@ def open_window(app):
         status.set(tr('正在查找途经候选…'))
 
         def work():
-            try:
-                result = tool.search(criteria, selected, stop=stop,
-                    progress=lambda text, detail=None: events.put(('progress', text)))
-                events.put(('result', result))
-            except Exception as exc:
-                events.put(('error', str(exc)))
-        threading.Thread(target=work, daemon=True).start()
+            result = tool.search(criteria, selected, stop=stop,
+                progress=lambda text, detail=None: events.put(('progress', text)))
+            events.put(('result', result))
+        tasks.start(work)
 
     def system_name(item):
         result = state['result']
@@ -261,34 +257,24 @@ def open_window(app):
     ttk.Button(actions, text='复制星系名', command=lambda: copy_result(win, tree, getter=system_name)).pack(side='left', padx=4)
     ttk.Button(actions, text='匹配依据', command=evidence).pack(side='left', padx=4)
 
-    def poll():
-        nonlocal poll_id
-        try:
-            while True:
-                event, data = events.get_nowait()
-                if event == 'progress':
-                    status.set(tr(data))
-                    continue
-                state['busy'] = False
-                search_button.configure(state='normal')
-                stop_button.configure(state='disabled')
-                bar.stop()
-                if event == 'result':
-                    state['result'] = data
-                    render_result()
-                else:
-                    status.set(data)
-                    if not stop.is_set():
-                        messagebox.showerror('查询失败', data, parent=win)
-        except queue.Empty:
-            pass
-        poll_id = win.after(100, poll)
+    def handle_event(event, data):
+        if event == 'progress':
+            status.set(tr(data))
+            return
+        state['busy'] = False
+        search_button.configure(state='normal')
+        stop_button.configure(state='disabled')
+        bar.stop()
+        if event == 'result':
+            state['result'] = data
+            render_result()
+        else:
+            status.set(data)
+            if not stop.is_set():
+                messagebox.showerror('查询失败', data, parent=win)
 
     def destroyed(event):
         if event.widget is win:
-            stop.set()
-            if poll_id is not None:
-                win.after_cancel(poll_id)
             app.localizer.callbacks.discard(render_result)
 
     win.bind('<Destroy>', destroyed, add='+')
@@ -297,5 +283,5 @@ def open_window(app):
         tree=tree, state=state, capture=capture, remove=remove, run=run, stop=stop,
         fixed_system=fixed_system, add_fixed_system=add_fixed_system)
     render_groups()
-    poll()
+    tasks.listen(handle_event)
     return win

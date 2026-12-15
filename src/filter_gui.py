@@ -1584,7 +1584,7 @@ class App:
             try:
                 work_conds = copy.deepcopy(conds)
                 corr = []
-                notes = []
+                notes = eng.SearchNotes()
                 rows, total, scanned = eng.search(
                     kind, work_conds, want=want, max_pages=maxpages,
                     progress=lambda msg, info=None: self._post(
@@ -1649,15 +1649,15 @@ class App:
                     self.btn_continue['state'] = 'normal' if self._main_checkpoint.get('paused') else 'disabled'
                     self.prog.stop()
                     self.prog["mode"] = "determinate"
-                    if any("已达到所需结果数" in n or "候选分页已取完" in n for n in notes):
+                    if notes.status.success:
                         self.prog["value"] = 100
                         self.prog_pct.set("完成")
-                    elif any("已手动停止" in n for n in notes):
+                    elif notes.status == eng.Status.CANCELLED:
                         self.prog_pct.set("已停止")
                     else:
                         self.prog_pct.set("未完成")
                     if hasattr(self, '_search_progress'):
-                        self._search_progress.finish(any('候选分页已取完' in n or '已达到所需结果数' in n for n in notes))
+                        self._search_progress.finish(notes.status.success)
                 self._post(self.root, show)
             except Exception as e:
                 self._post(self.root, lambda error=str(e): (

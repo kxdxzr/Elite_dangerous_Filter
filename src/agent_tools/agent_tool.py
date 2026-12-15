@@ -34,7 +34,7 @@ def main(operation, argv=None):
             # A simple object is the arguments; the envelope form additionally
             # permits request_id and limits without reserving argument names.
             if 'arguments' in data:
-                unknown = set(data) - {'arguments', 'limits', 'request_id', 'interface_version'}
+                unknown = set(data) - {'arguments', 'limits', 'request_id', 'interface_version', 'output'}
                 if unknown:
                     raise ValueError('Unknown envelope keys: ' + ', '.join(sorted(unknown)))
                 request = dict(data, operation=operation)

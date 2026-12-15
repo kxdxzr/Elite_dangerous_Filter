@@ -1,4 +1,5 @@
 from copy import deepcopy
+from search_status import Status, finish
 import unittest
 from unittest.mock import Mock, patch
 
@@ -29,7 +30,7 @@ class OutfittingStockFirstTests(unittest.TestCase):
                     hits.append(row)
                     if len(hits) >= kwargs['want']:
                         break
-            kwargs['notes'].append('候选分页已取完')
+            finish(kwargs['notes'], Status.EXHAUSTED)
             return hits, len(rows), len(rows)
         with patch.object(tool.eng, 'search', side_effect=candidates), \
                 patch.object(tool, 'request_json', side_effect=http):

@@ -233,20 +233,17 @@ def parse_field_label(label):
 
 
 def post_json(url, payload):
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "User-Agent": "elite-filter/1.0"})
+    from http_client import request_json
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return request_json(url, payload)
     except urllib.error.HTTPError as e:
         print(f"HTTP {e.code}: {e.read().decode('utf-8', 'ignore')[:2000]}", file=sys.stderr)
         sys.exit(2)
 
 
 def get_json(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "elite-filter/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    from http_client import request_json
+    return request_json(url, timeout=30)
 
 
 def build_payload(args):

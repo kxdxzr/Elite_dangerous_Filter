@@ -194,7 +194,7 @@ def search(criteria, groups, *, stop=None, progress=None):
     direct = eng.dist3(origin, destination) if destination is not None else None
     # Any feasible waypoint lies within this bound of BOTH endpoints.
     bound = direct + criteria.max_extra_ly if direct is not None else None
-    pools, notes = [], []
+    pools, notes, terminations = [], [], []
     for index, group in enumerate(groups):
         check_stop(stop)
         eng._report(progress, f"{index + 1}/{len(groups)} · {group.get('name', '')}")
@@ -208,6 +208,7 @@ def search(criteria, groups, *, stop=None, progress=None):
             if item is None:
                 raise ValueError(f'无法确认必经星系坐标: {requested}')
             pools.append([item])
+            terminations.append(eng.Status.EXHAUSTED)
             notes.append(f'{index + 1}: 必经星系已精确核实')
             continue
         refs = (origin_name, destination_name) if destination is not None else (origin_name,)
@@ -217,17 +218,18 @@ def search(criteria, groups, *, stop=None, progress=None):
             item = point(group['kind'], row)
             return item is not None and (destination is None or (eng.dist3(origin, item['coords'])
                 + eng.dist3(item['coords'], destination) <= bound + 1e-8))
-        group_notes = []
+        group_notes = eng.SearchNotes()
         rows, _, _ = eng.search(group['kind'], conditions, want=criteria.candidates_per_group,
             max_pages=criteria.max_pages, row_filter=usable, stop=stop, progress=progress, notes=group_notes,
             route_bound=(origin, destination, bound) if destination is not None else None)
         check_stop(stop)
         pools.append([point(group['kind'], row) for row in rows if usable(row)])
+        terminations.append(group_notes.status)
         notes.extend(f"{index + 1}: {note}" for note in group_notes)
     cross_match(groups, pools, stop=stop)
     result = solve(origin, destination, pools, criteria.max_extra_ly, stop=stop,
                    endpoint_names=(origin_name, destination_name) if destination is not None else (origin_name,))
-    result.update(groups=groups, criteria=criteria, pools=pools, notes=notes,
+    result.update(groups=groups, criteria=criteria, pools=pools, notes=notes, terminations=terminations,
                   origin=origin_name, destination=destination_name,
                   fetched_at=datetime.now(timezone.utc).isoformat())
     return result

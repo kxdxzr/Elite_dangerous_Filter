@@ -283,15 +283,16 @@ def _search_once(criteria, *, stop=None, progress=None, now=None, population_upp
         row['_hge'] = evidence
         return True
 
-    checkpoint, notes = {}, []
+    checkpoint, notes = {}, eng.SearchNotes()
     rows, total, scanned = eng.search('systems', conditions, want=search_want or criteria.want,
                                       max_pages=criteria.max_pages, row_filter=verify,
                                       stop=stop, progress=progress, notes=notes, resume=checkpoint,
                                       http=fetch, finish_received_page=True, on_results=on_results)
     if checkpoint.get('error'):
-        notes = [n for n in notes if n != '网络暂时异常，已保留核实结果；可继续检索']
+        if notes.status == eng.Status.PAUSED:
+            notes.pop()
         notes.append('网络暂时异常，已保留核实结果；重新查询获取最新候选')
-    return dict(rows=rows, total=total, scanned=scanned, notes=notes,
+    return dict(rows=rows, total=total, scanned=scanned, notes=notes, termination=notes.status,
                 fetched_at=now.isoformat(), criteria=criteria,
                 paused=bool(checkpoint.get('paused')), error=checkpoint.get('error', ''),
                 stopped=bool(stop is not None and stop.is_set()))
@@ -324,6 +325,7 @@ def _merge_results(base, extra, want):
         scanned=base['scanned'] + extra['scanned'],
         total=max(base['total'], extra['total']),
         notes=notes,
+        termination=extra.get('termination', eng.Status.UNKNOWN),
         fetched_at=extra['fetched_at'],
         criteria=extra['criteria'],
         paused=extra['paused'],
@@ -343,7 +345,7 @@ def _exhausted(result):
     total = result.get('total')
     return (not result.get('stopped') and not result.get('paused') and not result.get('error')
             and isinstance(total, (int, float)) and 0 <= total < 10000
-            and '候选分页已取完' in result.get('notes', ()))
+            and result.get('termination') == eng.Status.EXHAUSTED)
 
 
 def _search_uncached(criteria, *, stop=None, progress=None, now=None,
@@ -445,6 +447,7 @@ def _search_uncached(criteria, *, stop=None, progress=None, now=None,
                     if on_results:
                         emit([row])
             if len(combined['rows']) >= criteria.want:
+                combined['termination'] = eng.Status.TARGET
                 combined['notes'].append('已达到所需结果数，缓存候选已在线核验')
                 break
             if stop is not None and stop.is_set():
@@ -682,7 +685,7 @@ def search(criteria, *, stop=None, progress=None, now=None,
         return candidates
     if len(hits) >= criteria.want:
         result = dict(rows=hits, total=len(hits), scanned=len(hits),
-                      notes=['已达到所需结果数', '缓存候选已在线核验'],
+                      termination=eng.Status.TARGET, notes=['已达到所需结果数', '缓存候选已在线核验'],
                       fetched_at=now.isoformat(), criteria=criteria, paused=False,
                       error='', stopped=False)
     elif stop and stop.is_set():

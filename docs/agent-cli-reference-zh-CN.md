@@ -64,6 +64,7 @@ Windows PowerShell 5.1 的管道编码可能不是 UTF-8；非 ASCII 参数建�
 | `request_id` | 可选，响应原样回传；调用方可用于关联请求。CLI 日志不记录它。 |
 | `limits.return_rows` | 默认 200，范围 1–10000；限制响应结果行，不等于搜索的 `want`。超出时 `coverage.truncated` 为真。 |
 | `limits.fields` | 非空字符串数组，对支持结果行投影的操作逐行选键；不存在的键为 `null`。不会减少上游搜索或网络响应体积。 |
+| `output` | 请求顶层字段。`standard`（默认）和 `full` 返回原有结果行；`compact` 只保留行内标量和空值，省略数组和嵌套对象（包括 `_hge`、`_distances`）。显式指定 `limits.fields` 时按指定字段返回。 |
 | `limits.deadline_seconds` | 可选有限时间预算，`0 < seconds <= 86400`；不设置时没有 CLI 自带截止时间。 |
 
 常见响应带 `interface_version`、`application_version`、`operation`、`request_id`、`status`、`coverage`、`timings.seconds`，以及操作专用字段。错误响应含 `error.code`、`message`，部分含 `retryable`、`exception_type`；错误响应不保证有 `coverage`。可选的 `warnings`、`notes`、`errors`、`corrections` 为空时可能省略。
@@ -78,6 +79,8 @@ Windows PowerShell 5.1 的管道编码可能不是 UTF-8；非 ASCII 参数建�
 退出码：`0` 为 `ok`／`partial`／`cancelled`；`1` 为 `invalid_request` 或 `unknown_operation`；`2` 为 `operation_failed`。进程被外部强杀、Python 启动失败或输入文件无法读取时，不保证产生有效 JSON。不要只看退出码，应同时解析 `status` 和操作专属 `coverage`。
 
 `coverage.complete` 说明该操作的覆盖或结束条件，不是实时性保证。分页计数可能有服务端 10000 上限；`server_count` 不一定是完整宇宙中的精确数量。非有限浮点数在 JSON 中处理为 `null`。
+
+`search_systems` 和 `search_stations` 的 `coverage.termination` 区分 `exhausted`、`target_reached`、`page_limit`、`duplicate_page`、`cancelled` 和 `contradiction`。`target_reached` 与 `pages_exhausted` 两个布尔值分别表示满足数量和取完分页；`missing_fields` 列出无法复核的字段。请勿从 `notes` 文案推断状态。
 
 ## 超时、Bot 接入与日志
 
@@ -125,7 +128,7 @@ HGE 使用本地 SQLite 候选索引 `hge_candidates_v1.sqlite3`（源码默认 
 | --- | --- |
 | `reference` | 参考星系；默认 `Sol`，可用明确的星系名称。 |
 | `material` | `all`、`federal`、`military`、`improvised`、`imperial`、`pharmaceutical`、`proto_heat`、`proto_radiolic`；默认 `federal`。用 `options` 的 `hge_materials` 查看对应材料。 |
-| `radius` | 正数 ly；**省略**时先 100，结果不足且正常完成可扩到 200。显式传入任何值（包括 100）均为严格上限，不自动扩大。 |
+| `radius` | 正数 ly；**省略**时先 50，结果不足且正常完成可扩到 100。显式传入任何值（包括 50）均为严格上限，不自动扩大。 |
 | `population` | 默认“至少 100 亿”；可传选项标签或与边界相等的数字，例如 `10000000000`。默认档位在允许扩半径之后，可逐级降至 10 亿、1 亿、1000 万、100 万。通过 `options` 查标签；不同于范围内所有整数都能作为档位。 |
 | `freshness` | 默认“近 24 小时”；可传选项标签或对应小时数：1、3、6、12、24、48、72、168；也可选“不限”。 |
 | `want` | 默认 5，1–10000；目标命中数，不保证达到。 |
@@ -142,7 +145,9 @@ HGE 使用本地 SQLite 候选索引 `hge_candidates_v1.sqlite3`（源码默认 
 
 ## 通用星系／站点搜索
 
-`search_systems` 和 `search_stations` 均接收非空 `conditions` 列表；条件按 AND 组合。可选 `want` 默认 200、1–10000；`max_pages` 默认 25、1–1000；`page_size` 默认 500、1–500，可在只需少量候选时减少单页传输。字段列表分别用 `options` 的 `system_fields`、`station_fields` 发现。
+`search_systems` 和 `search_stations` 均接收非空 `conditions` 列表；条件按 AND 组合。可选 `want` 默认 200、1–10000；`max_pages` 默认 25、1–1000；`page_size` 范围 1–500。字段列表分别用 `options` 的 `system_fields`、`station_fields` 发现。
+
+星系、站点、HGE、工程师采购和途经路线的候选搜索默认从第一页起每页请求 500 条。`want` 控制目标命中数，满足后停止翻页。`max_pages` 按实际页数限制，`limits.return_rows` 与 `output` 只控制输出。
 
 ```json
 {"operation":"search_systems","arguments":{"conditions":[{"type":"distance","ref_system":"Sol","max_ly":50},{"type":"field","field":"population","op":">=","text":1000000}],"want":20}}
@@ -164,6 +169,12 @@ HGE 使用本地 SQLite 候选索引 `hge_candidates_v1.sqlite3`（源码默认 
 ## 其他搜索操作
 
 以下均可用同名 `src\agent_tools\<operation>.py` 和 `--describe` 调用；必要参数及常用选项如下。
+
+### `search_carrier_parking`
+
+输入 `{"reference":"Sol"}`；可选 `radius`（大于 0、最多 50 ly，默认 30）、`max_pages`（1–1000，默认 20）、`exclude_permit`（默认 true，只保留明确免许可星系）、`min_carriers` 和 `max_carriers`（非负整数，含边界）。结果按距离排列，`_carrier_count` 是 Spansh 站点记录中类型含 carrier 的数量，`_station_count` 是站点总数；站点或类型信息不完整时航母数为 `null`，设置数量上下限时未知数量不参与匹配。
+
+`coverage.unknown` 是筛选许可和数量条件**之前**扫描结果中航母数未知的星系数；`coverage.complete` 表示候选分页是否完成，不保证站点记录完整或实时。结果支持 `limits.return_rows`／`limits.fields`，截断由 `coverage.truncated` 标记。**该功能不预测空泊位，也不保证航母当前数量。**
 
 ### `search_material_traders`／`refresh_material_traders`
 

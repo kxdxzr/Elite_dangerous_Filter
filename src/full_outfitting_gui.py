@@ -1,15 +1,13 @@
 """Full-outfitting finder; worker threads communicate through a Tk queue."""
-import csv
 from datetime import datetime, timezone
-import queue
-import threading
+from gui_tasks import WindowTasks
 import tkinter as tk
-from tkinter import filedialog, font as tkfont
+from tkinter import font as tkfont
 
 import full_outfitting as tool
 import catalog_updates
 import outfitting_snapshot
-from export_metadata import write_csv_provenance
+from result_table import export_csv, replace_rows
 from form_scroll import settings_form
 from usage_help import usage_help
 from localized_tk import ttk, Toplevel, messagebox
@@ -124,7 +122,8 @@ def open_window(app):
     tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
     frame.rowconfigure(0, weight=1)
     frame.columnconfigure(0, weight=1)
-    stop, events = threading.Event(), queue.Queue()
+    tasks = WindowTasks(win)
+    events, stop = tasks.events, tasks.stop
     state = dict(busy=False, result=None, updating=False)
     catalog_version = tk.StringVar(win)
     cache_age = tk.StringVar(win, value=app.localizer.tr('正在读取缓存时间…'))
@@ -146,7 +145,7 @@ def open_window(app):
         except (ValueError, OSError):
             events.put(('cache_age', ''))
 
-    threading.Thread(target=read_cache_age, daemon=True).start()
+    tasks.start(read_cache_age)
 
     def show_catalog_version():
         try:
@@ -157,7 +156,6 @@ def open_window(app):
         catalog_version.set(app.localizer.tr('已安装装备清单（更新数据后应用）') + ': ' + value)
 
     show_catalog_version()
-    poll_id = None
 
     def criteria():
         options = {name: variables[name].get() for name in
@@ -170,13 +168,11 @@ def open_window(app):
 
     def render():
         headers, records = tool.export_table(state['result'], app.localizer.tr)
-        tree.delete(*tree.get_children())
         for field, header in zip(keys, headers):
             tree.heading(field, text=header)
             tree.column(field, width=190 if field in ('name', 'system_name', 'sources') else 140,
                         minwidth=80, stretch=False)
-        for index, values in enumerate(records):
-            tree.insert('', 'end', iid=str(index), values=values)
+        replace_rows(tree, records)
 
     def run(refresh=False):
         if state['busy'] or state['updating']:
@@ -202,7 +198,7 @@ def open_window(app):
                 events.put(('done', result))
             except Exception as exc:
                 events.put(('error', str(exc)))
-        threading.Thread(target=worker, daemon=True).start()
+        tasks.start(worker)
 
     def export():
         result = state['result']
@@ -212,21 +208,9 @@ def open_window(app):
         if (result.get('partial') or result.get('stopped')) and not messagebox.askyesno(
                 '确认', '检索未完成，仅导出已核验的部分结果？', parent=win):
             return
-        path = filedialog.asksaveasfilename(parent=win, defaultextension='.csv', filetypes=[('CSV', '*.csv')])
-        if path:
-            try:
-                headers, records = tool.export_table(result, app.localizer.tr)
-                with open(path, 'w', newline='', encoding='utf-8-sig') as file:
-                    writer = csv.writer(file)
-                    write_csv_provenance(writer, len(headers), app.localizer.language,
-                                         metadata_rows=tool.export_context(result, app.localizer.tr),
-                                         search_conditions=tool.export_search_conditions(result, app.localizer.tr))
-                    writer.writerow(headers)
-                    for values in records:
-                        writer.writerow(["'" + value if isinstance(value, str) and value != '-' and
-                                         value.lstrip().startswith(('=', '+', '-', '@')) else value for value in values])
-            except OSError as exc:
-                messagebox.showerror('导出失败', str(exc), parent=win)
+        export_csv(win, app.localizer.language, lambda: tool.export_table(result, app.localizer.tr),
+                   protect_formulas=True, metadata_rows=tool.export_context(result, app.localizer.tr),
+                   search_conditions=tool.export_search_conditions(result, app.localizer.tr))
 
     def diagnostics():
         result = state['result']
@@ -287,7 +271,7 @@ def open_window(app):
                 events.put(('catalog_' + action, value))
             except Exception as exc:
                 events.put(('catalog_error', str(exc)))
-        threading.Thread(target=worker, daemon=True).start()
+        tasks.start(worker)
 
     search_button = ttk.Button(actions, text='查询', command=run)
     search_button.pack(side='left', padx=4)
@@ -308,81 +292,70 @@ def open_window(app):
     rollback_button.pack(side='left', padx=4)
     tree.bind('<Double-1>', lambda event: copy_result(win, tree, 'system_name'))
 
-    def poll():
-        nonlocal poll_id
-        try:
-            while True:
-                kind, data = events.get_nowait()
-                if kind == 'cache_age':
-                    stamp = (state['result'] or {}).get('snapshot_created_at', data)
-                    cache_info.update(stamp=stamp, loaded=True)
-                    continue
-                if kind.startswith('catalog_'):
-                    state['updating'] = False
-                    for button in (search_button, refresh_button, update_button, rollback_button):
-                        button.configure(state='normal')
-                    if kind == 'catalog_error':
-                        status.set(app.localizer.tr('装备清单更新失败，保留原版本'))
-                        messagebox.showerror('装备清单', data, parent=win)
-                    elif kind == 'catalog_check':
-                        try:
-                            current = catalog_updates.read_package()
-                        except (ValueError, OSError):
-                            current = None
-                        if data is None:
-                            status.set(app.localizer.tr('GitHub尚未发布装备清单'))
-                        elif current and catalog_updates.version(data['version']) <= catalog_updates.version(current['version']):
-                            status.set(app.localizer.tr('装备清单已是最新版本'))
-                        elif messagebox.askyesno('装备清单',
-                                app.localizer.tr('下载并应用装备清单？') + '\n' + data['version'] + '\n' + data['summary'], parent=win):
-                            update_catalog('install', data)
-                        else:
-                            status.set(app.localizer.tr('已取消清单更新'))
-                    else:
-                        show_catalog_version()
-                        status.set(app.localizer.tr('装备清单已更新，下次查询生效') + ': ' + str(data))
-                    continue
-                if kind == 'progress':
-                    text, detail = data
-                    status.set(app.localizer.tr(text))
-                    tracker.update(text, detail)
-                    continue
-                state['busy'] = False
-                search_button.configure(state='normal')
-                refresh_button.configure(state='normal')
-                update_button.configure(state='normal')
-                rollback_button.configure(state='normal')
-                tracker.finish(kind == 'done' and data.get('complete', False))
-                if kind == 'error':
-                    status.set(data)
-                    messagebox.showerror('查询失败', data, parent=win)
+    def handle_event(kind, data):
+        if kind == 'cache_age':
+            stamp = (state['result'] or {}).get('snapshot_created_at', data)
+            cache_info.update(stamp=stamp, loaded=True)
+            return
+        if kind.startswith('catalog_'):
+            state['updating'] = False
+            for button in (search_button, refresh_button, update_button, rollback_button):
+                button.configure(state='normal')
+            if kind == 'catalog_error':
+                status.set(app.localizer.tr('装备清单更新失败，保留原版本'))
+                messagebox.showerror('装备清单', data, parent=win)
+            elif kind == 'catalog_check':
+                try:
+                    current = catalog_updates.read_package()
+                except (ValueError, OSError):
+                    current = None
+                if data is None:
+                    status.set(app.localizer.tr('GitHub尚未发布装备清单'))
+                elif current and catalog_updates.version(data['version']) <= catalog_updates.version(current['version']):
+                    status.set(app.localizer.tr('装备清单已是最新版本'))
+                elif messagebox.askyesno('装备清单',
+                        app.localizer.tr('下载并应用装备清单？') + '\n' + data['version'] + '\n' + data['summary'], parent=win):
+                    update_catalog('install', data)
                 else:
-                    state['result'] = data
-                    if data.get('snapshot_created_at'):
-                        cache_info.update(stamp=data['snapshot_created_at'], loaded=True)
-                    render()
-                    summary = app.localizer.tr(f"已扫描：{data['scanned']}；命中：{len(data['rows'])}。")
-                    summary += ' ' + app.localizer.tr('仅待身份复核') + f": {data.get('uncertain', 0)}；"
-                    summary += app.localizer.tr('库存未齐或未收录') + f": {data.get('incomplete', 0)}。"
-                    if data.get('snapshot_created_at'):
-                        summary += ' ' + app.localizer.tr('库存快照时间') + ': ' + data['snapshot_created_at']
-                    if data.get('partial'):
-                        summary += ' ' + app.localizer.tr('检索未完成，已保留通过核验的部分结果')
-                    if data.get('errors'):
-                        error = data['errors'][0]
-                        summary += f" [{error['source']} / {error['page']}: {error['message'][:180]}]"
-                    status.set(summary)
-        except queue.Empty:
-            pass
-        render_cache_age()
-        poll_id = win.after(100, poll)
+                    status.set(app.localizer.tr('已取消清单更新'))
+            else:
+                show_catalog_version()
+                status.set(app.localizer.tr('装备清单已更新，下次查询生效') + ': ' + str(data))
+            return
+        if kind == 'progress':
+            text, detail = data
+            status.set(app.localizer.tr(text))
+            tracker.update(text, detail)
+            return
+        state['busy'] = False
+        search_button.configure(state='normal')
+        refresh_button.configure(state='normal')
+        update_button.configure(state='normal')
+        rollback_button.configure(state='normal')
+        tracker.finish(kind == 'done' and data.get('complete', False))
+        if kind == 'error':
+            status.set(data)
+            messagebox.showerror('查询失败', data, parent=win)
+        else:
+            state['result'] = data
+            if data.get('snapshot_created_at'):
+                cache_info.update(stamp=data['snapshot_created_at'], loaded=True)
+            render()
+            summary = app.localizer.tr(f"已扫描：{data['scanned']}；命中：{len(data['rows'])}。")
+            summary += ' ' + app.localizer.tr('仅待身份复核') + f": {data.get('uncertain', 0)}；"
+            summary += app.localizer.tr('库存未齐或未收录') + f": {data.get('incomplete', 0)}。"
+            if data.get('snapshot_created_at'):
+                summary += ' ' + app.localizer.tr('库存快照时间') + ': ' + data['snapshot_created_at']
+            if data.get('partial'):
+                summary += ' ' + app.localizer.tr('检索未完成，已保留通过核验的部分结果')
+            if data.get('errors'):
+                error = data['errors'][0]
+                summary += f" [{error['source']} / {error['page']}: {error['message'][:180]}]"
+            status.set(summary)
 
     def destroy(event):
         if event.widget is win:
-            stop.set()
             variables['require_discount'].trace_remove('write', discount_trace)
-            if poll_id is not None:
-                win.after_cancel(poll_id)
             app.localizer.callbacks.discard(render)
             app.localizer.callbacks.discard(render_cache_age)
 
@@ -395,5 +368,5 @@ def open_window(app):
     win.update_catalog, win.catalog_version = update_catalog, catalog_version
     win.cache_age = cache_age
     win.cache_age_label = cache_age_label
-    poll()
+    tasks.listen(handle_event, render_cache_age)
     return win

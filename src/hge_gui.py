@@ -1,6 +1,5 @@
 """Read-only, uncached HGE candidate finder; no CSV or live signal claims."""
-import queue
-import threading
+from gui_tasks import WindowTasks
 import tkinter as tk
 
 import hge_tool as tool
@@ -92,9 +91,9 @@ def open_window(app):
     tree.configure(yscrollcommand=ybar.set, xscrollcommand=xbar.set)
     frame.columnconfigure(0, weight=1)
     frame.rowconfigure(0, weight=1)
-    events, stop = queue.Queue(), threading.Event()
+    tasks = WindowTasks(win)
+    events, stop = tasks.events, tasks.stop
     state = dict(busy=False, result=None)
-    poll_id = None
 
     def criteria():
         return tool.Criteria(reference=variables['reference'].get(), radius=float(variables['radius'].get()),
@@ -149,13 +148,10 @@ def open_window(app):
         bar.start()
 
         def work():
-            try:
-                result = tool.search(selected, stop=stop,
-                                     progress=lambda text, detail=None: events.put(('progress', text)))
-                events.put(('result', result))
-            except Exception as exc:
-                events.put(('error', str(exc)))
-        threading.Thread(target=work, daemon=True).start()
+            result = tool.search(selected, stop=stop,
+                                 progress=lambda text, detail=None: events.put(('progress', text)))
+            events.put(('result', result))
+        tasks.start(work)
 
     def copy_system():
         return copy_result(win, tree, getter=lambda item: state['result']['rows'][int(item)]['name'])
@@ -168,33 +164,23 @@ def open_window(app):
     copy_button.pack(side='left', padx=4)
     tree.bind('<Double-1>', lambda event: copy_system())
 
-    def poll():
-        nonlocal poll_id
-        try:
-            while True:
-                event, data = events.get_nowait()
-                if event == 'progress':
-                    status.set(app.localizer.tr(data))
-                    continue
-                state['busy'] = False
-                search_button.configure(state='normal')
-                stop_button.configure(state='disabled')
-                bar.stop()
-                if event == 'error':
-                    status.set(data)
-                    messagebox.showerror('查询失败', data, parent=win)
-                else:
-                    state['result'] = data
-                    render()
-        except queue.Empty:
-            pass
-        poll_id = win.after(100, poll)
+    def handle_event(event, data):
+        if event == 'progress':
+            status.set(app.localizer.tr(data))
+            return
+        state['busy'] = False
+        search_button.configure(state='normal')
+        stop_button.configure(state='disabled')
+        bar.stop()
+        if event == 'error':
+            status.set(data)
+            messagebox.showerror('查询失败', data, parent=win)
+        else:
+            state['result'] = data
+            render()
 
     def destroyed(event):
         if event.widget is win:
-            stop.set()
-            if poll_id is not None:
-                win.after_cancel(poll_id)
             variables['material'].trace_remove('write', material_trace)
             app.localizer.callbacks.discard(render)
 
@@ -205,5 +191,5 @@ def open_window(app):
     win.result_tree, win.search_state, win.control_widgets = tree, state, boxes
     win.search_button, win.copy_button = search_button, copy_button
     win.status_variable = status
-    poll()
+    tasks.listen(handle_event)
     return win
