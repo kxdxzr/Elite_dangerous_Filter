@@ -32,11 +32,11 @@ EXE **未做代码签名**，Windows 可能提示“未知发布者”或 SmartS
 certutil -hashfile EliteDangerousFilter.exe SHA256
 ```
 
-> 对应 EXE 的源码请以发行标签或同页源码包为准。原版 v0.1.4 附件不替换；v0.1.4-r1 已包含同站条件组、非航母／轨道／地表站分类数量及 Windows 文件／产品版本资源。
+> 正式版 EXE 对应 [v0.1.5 源码](https://github.com/kxdxzr/Elite_dangerous_Filter/tree/v0.1.5)。`dev` 分支包含下一版本的开发中改动。
 
 ## 可以用它做什么？
 
-**HGE 可能星系查找器（仅开发源码，不在 v0.1.4-r1 中）：**按[材料规则](docs/hge-finder.md)核对控制派系阵营／当前状态，支持人口与星系记录时效下拉、复制星系名，不导出 CSV。不是实时信号或确定掉落查询。
+**HGE 可能星系查找器（v0.1.5）：** 按[材料规则](docs/hge-finder.md)核对控制派系的阵营和当前状态，支持按人口与星系记录时效筛选、排序结果和复制星系名。候选结果不代表实时信号，也不保证掉落。
 
 ### 组合条件，不再逐项人工核对
 
@@ -171,7 +171,7 @@ python -m PyInstaller --noconfirm --clean EliteDangerousFilter.spec
 
 - [详细检索逻辑](docs/README_检索逻辑.md) · [满配件工具](docs/full-outfitting.md) · [工程师采购](docs/engineer-shopping.md) · [折扣规则](docs/station-discounts.md)
 - [语言包结构与扩展说明](docs/localization.md)（目前仅启用中英文）
-- [v0.1.4发布说明](docs/releases/v0.1.4.md) · [历史发行版本](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+- [v0.1.5 发布说明](docs/releases/v0.1.5.md) · [历史发行版本](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 - 开发其他 ED 工具：[公开数据源速查（可独立分享）](docs/ed-public-data-api-reference.md) · [完整 API 开发参考](docs/ed-api-reference.md)
 - [Spansh](https://spansh.co.uk/)：星系、站点、派系与天体数据；[EDSM](https://www.edsm.net/)：坐标与同市场配件身份补证。
 - [EDTools／CMDR VicTic](https://edtools.cc/pve.php)：任务配对与明确 RES／CNB 地点记录，非实时任务 API；[Inara](https://inara.cz/elite/)：稀有商品目标模板参考。

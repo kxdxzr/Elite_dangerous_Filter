@@ -32,7 +32,7 @@ The EXE is **not code-signed**; Windows may show Unknown publisher or SmartScree
 certutil -hashfile EliteDangerousFilter.exe SHA256
 ```
 
-> Use the release tag or accompanying source archive for code corresponding to the EXE. The original v0.1.4 assets are unchanged; v0.1.4-r1 includes same-station groups and separate non-carrier/orbital/planetary station counts, as well as Windows file/product version resources.
+> [v0.1.5 source code](https://github.com/kxdxzr/Elite_dangerous_Filter/tree/v0.1.5) matches the released EXE. The `dev` branch contains changes for the next release.
 
 ## What can you do with it?
 
@@ -81,7 +81,7 @@ Unlike a multi-select OR filter, the shopping list requires all requested items 
 
 - **Colonisation candidates:** shortlist zero-population, explicitly permit-free, station-free systems by region, nearby populated space, value, planets and rings. A candidate is not a guarantee that the system is claimable.
 - **Pirate hunting (testing):** combine EDTools mission pairs and site records with Spansh factions, controlling Power, source-station access and target rings. Set the minimum mission-faction count to 0 to also search for RES systems outside the mission-pair catalogue. This is not a live mission board.
-- **HGE candidates (development source only, not in v0.1.4-r1):** user-supplied material rules matched against the controlling faction's allegiance/current states, with population and system-record-age dropdowns. Fresh queries, sortable results and system-name copying; no CSV. Not a live signal or guaranteed drop finder. See [scope and rules](docs/hge-finder.md).
+- **HGE candidates (v0.1.5):** Find systems by matching [material rules](docs/hge-finder.md) against the controlling faction's allegiance and current states. Filter by population and record age, sort results and copy system names. Candidates do not confirm live signals or guarantee drops.
 
 | Also included | What it helps you find |
 | --- | --- |
@@ -170,7 +170,7 @@ Regenerate the feature covers with `python scripts/render_feature_cover.py` (Pil
 
 - [Detailed search logic](docs/README_search_logic.md) · [Full outfitting](docs/full-outfitting.md) · [Engineer shopping](docs/engineer-shopping.md) · [Discount rules](docs/station-discounts.md)
 - [Language-pack structure and extension guide](docs/localization.md) (Chinese; currently Chinese/English only)
-- [v0.1.4 release notes](docs/releases/v0.1.4.md) · [Release history](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+- [v0.1.5 release notes](docs/releases/v0.1.5.md) · [Release history](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 - Developing other ED tools: [shareable public data/API reference](docs/ed-public-data-api-reference.md) · [complete API development reference](docs/ed-api-reference.md) (Chinese)
 - [Spansh](https://spansh.co.uk/): systems, stations, factions and bodies. [EDSM](https://www.edsm.net/): coordinates and same-market outfitting identity evidence.
 - [EDTools / CMDR VicTic](https://edtools.cc/pve.php): mission pairs and explicit RES/CNB records, not a live mission API. [Inara](https://inara.cz/elite/): rare-goods target-template reference.
