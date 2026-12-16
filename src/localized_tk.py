@@ -3,6 +3,8 @@
 No tkinter monkey patches. Only this application's imported widgets are adapted.
 """
 import tkinter as tk
+from collections import deque
+from time import perf_counter
 from tkinter import ttk as base, messagebox as dialogs
 from types import SimpleNamespace
 
@@ -113,6 +115,9 @@ class Treeview(base.Treeview):
         self._sort_column, self._sort_descending, self._sort_after = None, False, None
         self._sort_commands, self._custom_headings = {}, set()
         self._stripe_after = None
+        self._batches = deque()
+        self._batch_after = None
+        self._hierarchical = False
         super().__init__(master, **kw)
         self._manager = manager(self)
         self._headings, self._items = {}, {}
@@ -167,30 +172,82 @@ class Treeview(base.Treeview):
             children = self.get_children(parent)
             values = ((item, self.item(item, 'text') if self._sort_column == '#0' else
                        self.set(item, self._sort_column)) for item in children)
-            for index, item in enumerate(sorted_cells(values, self._sort_descending)):
-                self.move(item, parent, index)
-            parents.extend(children)
+            if len(children) > 1:
+                self.set_children(parent, *sorted_cells(values, self._sort_descending))
+            if self._hierarchical:
+                parents.extend(children)
+        self._queue_stripes()
         for key, text in self._headings.items():
             super().heading(key, text=self._heading_title(key, text))
 
     def _queue_sort(self):
-        if self._sort_column is not None and self._sort_after is None:
+        if not self._batches and self._sort_column is not None and self._sort_after is None:
             self._sort_after = self.after_idle(self._apply_sort)
+
+    def _cancel_batches(self):
+        self._batches.clear()
+        if self._batch_after is not None:
+            self.after_cancel(self._batch_after)
+            self._batch_after = None
+
+        for name in ('_sort_after', '_stripe_after'):
+            pending = getattr(self, name)
+            if pending is not None:
+                self.after_cancel(pending)
+                setattr(self, name, None)
+
+    def clear_rows(self):
+        """Invalidate queued work before replacing a result set or starting a search."""
+        self.delete(*self.get_children())
+        self._cancel_batches()
+
+    def render_rows(self, records, *, append=False, first_id=None, tags=None, done=None):
+        """Consume lazy flat rows on the Tk thread, yielding after 100 rows or 8 ms."""
+        if not append:
+            self.clear_rows()
+        self._batches.append((enumerate(records, first_id or 0), first_id is not None, tags, done))
+        if self._batch_after is None:
+            self._drain_rows()
+
+    def _drain_rows(self):
+        self._batch_after = None
+        deadline = perf_counter() + .008
+        striped = getattr(self._root(), '_appearance', None)
+        for _ in range(100):
+            if not self._batches:
+                break
+            records, indexed, tags, done = self._batches[0]
+            try:
+                index, values = next(records)
+            except StopIteration:
+                self._batches.popleft()
+                if done:
+                    done()
+                continue
+            row_tags = tuple(tags(index)) if tags else ()
+            if striped:
+                row_tags += ('_stripe_odd' if len(self._items) % 2 else '_stripe_even',)
+            self.insert('', 'end', iid=str(index) if indexed else None, values=values, tags=row_tags)
+            if perf_counter() >= deadline:
+                break
+        if self._batches:
+            self._batch_after = self.after(1, self._drain_rows)
+        else:
+            self._queue_sort()
 
     def _cleanup_sort(self, event):
         if event.widget is self:
-            for name in ('_sort_after', '_stripe_after'):
-                pending = getattr(self, name)
-                if pending is not None:
-                    self.after_cancel(pending)
-                    setattr(self, name, None)
+            self._cancel_batches()
 
     def _queue_stripes(self):
-        if getattr(self._root(), '_appearance', None) and self._stripe_after is None:
+        if (not self._batches and self._sort_after is None
+                and getattr(self._root(), '_appearance', None) and self._stripe_after is None):
             self._stripe_after = self.after_idle(self._stripe_rows)
 
     def _stripe_rows(self):
         self._stripe_after = None
+        if self._batches or self._sort_after is not None:
+            return
         parents = ['']
         while parents:
             children = self.get_children(parents.pop())
@@ -198,9 +255,12 @@ class Treeview(base.Treeview):
                 tags = tuple(tag for tag in self.item(item, 'tags')
                              if tag not in ('_stripe_even', '_stripe_odd'))
                 super().item(item, tags=tags + (('_stripe_odd' if index % 2 else '_stripe_even'),))
-            parents.extend(children)
+            if self._hierarchical:
+                parents.extend(children)
 
     def move(self, item, parent, index):
+        if parent:
+            self._hierarchical = True
         super().move(item, parent, index)
         self._queue_stripes()
 
@@ -216,6 +276,8 @@ class Treeview(base.Treeview):
         self._queue_sort()
 
     def insert(self, parent, index, iid=None, **kw):
+        if parent:
+            self._hierarchical = True
         raw = kw.get('values', ())
         if self._manager:
             kw['values'] = self._display_values(raw)

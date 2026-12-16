@@ -874,7 +874,9 @@ CATALOG = {
 }
 
 MESSAGES = {
-    'progress.overall': 'Overall: page {page}, scanned {coverage}, matches {hits}/{want}; page step {step}/{steps} (batched loop)\nElapsed {elapsed}; estimated remaining ~ {eta}',
+    'progress.overall': 'Overall: page {page}  ·  scanned {coverage}  ·  matches {hits}/{want}  ·  page step {step}/{steps}',
+    'progress.elapsed': 'Elapsed {elapsed}',
+    'progress.eta': 'Est. remaining {eta}',
     'csv.field': '{field}',
     'csv.distance': 'Distance to {reference} (ly)',
     'csv.planets': 'Matched bodies ({index})',

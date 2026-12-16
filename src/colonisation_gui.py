@@ -304,7 +304,7 @@ def open_window(app):
         if not continuing:
             import copy
             state.update(info=None, rows=[], checkpoint={}, criteria=copy.deepcopy(c), refresh=refresh)
-            tree.delete(*tree.get_children())
+            tree.clear_rows()
         search_button.configure(state='disabled')
         refresh_button.configure(state='disabled')
         stop_button.configure(state='normal')
@@ -349,10 +349,9 @@ def open_window(app):
 
     def handle_event(event, data):
         if event == 'rows':
-            for row in data:
-                index = len(state['rows'])
-                state['rows'].append(row)
-                tree.insert('', 'end', iid=str(index), values=values(row))
+            index = len(state['rows'])
+            state['rows'].extend(data)
+            tree.render_rows(map(values, data), append=True, first_id=index)
             return
         if event == 'progress':
             text, detail = data

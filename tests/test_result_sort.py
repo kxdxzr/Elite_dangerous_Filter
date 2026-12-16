@@ -52,6 +52,33 @@ class SortableTreeTests(unittest.TestCase):
     def click(self, column):
         self.tree.tk.call(self.tree.heading(column, 'command'))
 
+    def test_batch_replacement_append_and_active_sort(self):
+        completed = []
+        self.tree.render_rows(((str(i), i) for i in range(500)), first_id=0,
+                              done=lambda: completed.append('obsolete'))
+        self.assertLess(len(self.tree.get_children()), 500)
+        self.click('distance')
+        self.tree.render_rows((('new', 250 - i) for i in range(250)), first_id=0)
+        self.tree.render_rows([('last', 0)], append=True, first_id=250,
+                              done=lambda: completed.append('current'))
+        deadline = self.root.after(3000, self.root.quit)
+        self.root.after_idle(lambda: self.root.after(1, check))
+
+        def check():
+            if completed:
+                self.root.quit()
+            else:
+                self.root.after(5, check)
+
+        self.root.mainloop()
+        self.root.after_cancel(deadline)
+        self.root.update_idletasks()
+        self.assertEqual(completed, ['current'])
+        self.assertEqual(self.tree.get_children(), tuple(map(str, range(250, -1, -1))))
+        self.tree.render_rows([('pending', 1)] * 500)
+        self.tree.destroy()
+        self.root.update()
+
     def test_click_toggles_numeric_order_without_changing_ids_selection_or_values(self):
         rows = [('ten', ('Shop 10', '10.00')), ('two', ('Shop 2', '2.00')),
                 ('unknown', ('Shop 3', '情况未知'))]

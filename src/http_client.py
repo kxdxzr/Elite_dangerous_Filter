@@ -23,7 +23,7 @@ def read_bytes(request, *, timeout, limit, opener=None):
                  timeout=timeout, opener=opener)
 
 
-def request_json(url, payload=None, timeout=60, compressed=None):
+def request_json(url, payload=None, timeout=60, compressed=None, *, pages=None):
     if compressed is None:
         compressed = url.startswith('https://spansh.co.uk/api/')
     headers = {'User-Agent': 'elite-filter/1.0'}
@@ -34,10 +34,18 @@ def request_json(url, payload=None, timeout=60, compressed=None):
     if compressed:
         headers['Accept-Encoding'] = 'gzip'
     request = urllib.request.Request(url, data=data, headers=headers)
+    if pages is not None:
+        key = pages.key(url, data, payload['page'])
+        cached = pages.read(key)
+        if cached is not None:
+            return cached
 
     def decode(response):
         body = response.read()
         if compressed and getattr(response, 'headers', {}).get('Content-Encoding', '').casefold() == 'gzip':
-            body = gzip.decompress(body)
+            result = json.loads(gzip.decompress(body).decode('utf-8-sig'))
+            if pages is not None:
+                pages.store(key, body, result)
+            return result
         return json.loads(body.decode('utf-8-sig'))
     return fetch(request, decode, timeout=timeout)

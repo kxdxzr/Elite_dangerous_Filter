@@ -30,6 +30,7 @@ A request is an object with `interface_version` (currently `"1"`), `operation`, 
 - System, station, HGE, engineer shopping and waypoint searches request 500 candidates per page by default, including the first page. System and station searches accept `arguments.page_size` (1–500).
 - `limits.deadline_seconds` — optional cooperative stop deadline (0 < seconds <= 86400), not a hard process timeout. Some operations cannot interrupt an in-flight request; partial verified results may be returned.
 - `limits.fields` — optional non-empty list of row keys for the projection.
+- `limits.reuse_seconds` — integer 0–30, default 30. System, station, carrier parking, engineer shopping and waypoint queries can reuse identical gzip candidate pages across CLI processes. Set 0 to bypass reads and writes. `coverage.page_reuse` reports hits and the oldest reused page age in seconds when enabled. This does not apply to HGE or full outfitting.
 - Top-level `output`: `standard` (default) and `full` preserve existing rows. `compact` keeps only scalar and null values in projected result rows, including HGE stream candidates. Explicit `limits.fields` takes precedence. Example for a single tool: `{"arguments":{"reference":"Sol"},"output":"compact"}`.
 - `search_systems` and `search_stations` report `coverage.termination`, `target_reached`, `pages_exhausted` and `missing_fields`. Reaching the requested count can succeed without exhausting all pages; `duplicate_page` means incomplete coverage.
 
@@ -85,6 +86,7 @@ stdin 传 UTF-8 JSON 请求，或用 `--input 文件`（`--pretty` 缩进输出�
 - 星系、站点、HGE、工程师采购及途经路线候选查询默认从第一页起每页请求 500 条。星系和站点查询可指定 `arguments.page_size`（1–500）。
 - `limits.deadline_seconds` — 可选协作式停止时限（0 < 秒 <= 86400），不是强制进程超时；部分操作无法中断正在进行的请求，也可能返回已核实的部分结果。
 - `limits.fields` — 可选、非空的行字段投影列表。
+- `limits.reuse_seconds` — 整数 0–30，默认 30。星系、站点、航母车位、工程师采购和途经路线查询可以跨 CLI 进程复用相同的 gzip 候选页。设为 0 跳过读写。启用时 `coverage.page_reuse` 返回命中页数和最旧命中页的年龄（秒）。不适用于 HGE 或全配件。
 - 顶层 `output`：`standard`（默认）与 `full` 保留原有结果行；`compact` 只保留行内标量及空值，也适用于 HGE 流式候选。显式 `limits.fields` 优先。独立工具示例：`{"arguments":{"reference":"Sol"},"output":"compact"}`。
 - `search_systems` 和 `search_stations` 在 `coverage` 中提供 `termination`（结束原因）、`target_reached`（已满足数量）、`pages_exhausted`（分页已取完）和 `missing_fields`（无法复核的字段）。满足数量可成功返回，但不代表已取完；`duplicate_page` 表示重复分页导致搜索未完成。
 

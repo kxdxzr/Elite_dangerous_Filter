@@ -110,23 +110,24 @@ def open_window(app):
             _, allegiances, states = tool.RULES[key]
             rule_text.set(app.localizer.tr('匹配规则：') + ' / '.join(allegiances) + ' · ' + ' / '.join(states))
         result = state['result']
-        tree.delete(*tree.get_children())
         if not result:
+            tree.clear_rows()
             return
         tree.configure(displaycolumns=columns if result['criteria'].require_manufactured_trader else columns[:-1])
-        for index, row in enumerate(result['rows']):
+        def values(row):
             evidence = row['_hge']
             distances = row.get('_distances', {})
             distance = next(iter(distances.values()), row.get('distance'))
             permit = row.get('needs_permit')
             stamp = tool.timestamp(evidence['updated_at'])
-            tree.insert('', 'end', iid=str(index), values=(
+            return (
                 row['name'], format_ly(distance), ' / '.join(evidence['materials']), evidence['controller'],
                 evidence['allegiance'], ' / '.join(evidence['states']), format_population(row.get('population')),
                 stamp.isoformat(timespec='seconds') if stamp else '情况未知',
                 f"{evidence['age_hours']:.2f}" if evidence['age_hours'] is not None else '情况未知',
                 '是' if permit is True else '否' if permit is False else '情况未知',
-                evidence.get('manufactured_trader', {}).get('name', '')))
+                evidence.get('manufactured_trader', {}).get('name', ''))
+        tree.render_rows(map(values, result['rows']), first_id=0)
         summary = f"{app.localizer.tr('已核实候选')}: {len(result['rows'])} · {app.localizer.tr('已扫描')}: {result['scanned']}"
         summary += '\n' + app.localizer.tr('本次查询时间：') + result['fetched_at']
         summary += '\n' + ' / '.join(app.localizer.tr(n) for n in result['notes'])

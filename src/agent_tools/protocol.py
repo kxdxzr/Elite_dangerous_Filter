@@ -47,4 +47,4 @@ def _rows(rows, want, fields):
                  if not isinstance(value, (dict, list, tuple))} for row in rows]
     elif fields is not None:
         rows = [{key: row.get(key) for key in fields} for row in rows]
-    return _clean(rows), truncated
+    return rows, truncated

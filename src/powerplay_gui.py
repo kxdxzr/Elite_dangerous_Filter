@@ -151,11 +151,8 @@ def open_window(app, data_age):
     def show_details(p=None):
         state["visible"] = p
         tree.configure(displaycolumns=[c for c, _, _ in active_columns()])
-        tree.delete(*tree.get_children())
-        for name, group in state["groups"].items():
-            if p is None or name == p:
-                for row in group["rows"]:
-                    tree.insert("", "end", values=values(name, row))
+        tree.render_rows(values(name, row) for name, group in state['groups'].items()
+                         if p is None or name == p for row in group['rows'])
 
     def selected(event=None):
         selection = summary.selection()
@@ -217,7 +214,7 @@ def open_window(app, data_age):
         stop.clear()
         state.update(groups={}, info=None, visible=None)
         summary.delete(*summary.get_children())
-        tree.delete(*tree.get_children())
+        tree.clear_rows()
         button.configure(state="disabled")
         cb_ref.configure(state="disabled")
         entry_filter.configure(state="disabled")

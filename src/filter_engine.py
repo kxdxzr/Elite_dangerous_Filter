@@ -9,6 +9,7 @@ import urllib.request
 from http_client import request_json as _http_json
 from search_status import SearchNotes, Status, finish
 import request_control
+import search_page_cache
 
 import field_options as fo
 from system_filter_fields import COUNT_FIELDS
@@ -1124,9 +1125,9 @@ def tighten_distance_payload(kind, payload, conditions, coord_cache, notes):
 def search(kind, conditions, want=200, max_pages=25, progress=None,
             corrections=None, stop=None, notes=None, page_size=500, row_filter=None, http=None,
             resume=None, route_bound=None, on_results=None, finish_received_page=False):
-    """Optionally return verified partial results and a resumable network pause."""
+    """Pass resume={} for continuation, or {'partial_only': True} for verified hits only."""
     import search_recovery
-    if resume is not None:
+    if resume is not None and not resume.get('partial_only'):
         signature = [kind, conditions, want, max_pages, page_size, route_bound]
         search_recovery.bind(resume, json.dumps(signature, sort_keys=True))
     try:
@@ -1160,201 +1161,263 @@ def _search(kind, conditions, want=200, max_pages=25, progress=None,
     返回 (rows, total_server, scanned)，终止原因记录在 notes。
     count 是后端封顶的候选数，不能据此判断已遍历全库。
     """
-    if notes is None:
-        notes = []
-    if want < 1 or max_pages < 1 or not 1 <= page_size <= 500:
-        raise ValueError("结果数和页数必须大于零，每页数量必须在 1~500 之间")
-    from route_geometry import Envelope
-    envelope = Envelope(*route_bound) if route_bound is not None else None
-    cancelled = lambda: stop is not None and stop.is_set()
-    if cancelled():
-        finish(notes, Status.CANCELLED, message="已手动停止，尚未发送请求")
-        return [], 0, 0
-    try:
-        conditions = normalize_conditions(kind, conditions)
-        template = build_server_payload(kind, conditions)
-    except Contradiction as exc:
-        finish(notes, Status.CONTRADICTION, message=str(exc))
-        return [], 0, 0
-    filters, pushed, pnotes, _ = plan_server_filters(kind, conditions)
-    ring_details = any(c.get('type') == 'rings' for c in conditions)
-    detailed = ring_details or kind == 'systems' and any(c.get('type') == 'system_details' or c.get('field') in COUNT_FIELDS for c in conditions)
-    cheap = [c for c in conditions if c.get('type') not in ('system_details', 'rings') and c.get('field') not in COUNT_FIELDS]
-    notes.extend(pnotes)
-    per = page_size
-    coord_cache = {}
-    if corrections is None:
-        corrections = []
-    for c in conditions:
-        if cancelled():
-            finish(notes, Status.CANCELLED, message="已手动停止")
+    return _CandidateSearch(
+        kind, conditions, want, max_pages, progress, corrections, stop, notes, page_size,
+        row_filter, http, resume, route_bound, on_results, finish_received_page,
+    ).run()
+
+
+class _CandidateSearch:
+    """Plan and scan one query. Resume snapshots stay owned by the caller."""
+
+    def __init__(self, kind, conditions, want, max_pages, caller_progress, corrections, stop, notes,
+                 page_size, row_filter, http, resume, route_bound, on_results, finish_received_page):
+        self.kind = kind
+        self.conditions = conditions
+        self.want = want
+        self.max_pages = max_pages
+        self.caller_progress = caller_progress
+        self.corrections = corrections
+        self.stop = stop
+        self.notes = notes
+        self.page_size = page_size
+        self.row_filter = row_filter
+        self.http = http
+        self.resume = resume
+        self.resumable = resume is not None and not resume.get('partial_only')
+        self.route_bound = route_bound
+        self.on_results = on_results
+        self.finish_received_page = finish_received_page
+
+    def cancelled(self):
+        return self.stop is not None and self.stop.is_set()
+
+    def run(self):
+        if not self._plan():
             return [], 0, 0
-        if c.get("type") == "distance" and c.get("ref_system"):
-            _report(progress, f"正在解析参考星系: {c['ref_system']}...",
-                    phase="resolve", scanned=0, hits=0, total=0,
-                    page=0, pages=max_pages, want=want)
-            _resolve_distance_reference(c, coord_cache, corrections)
-        else:
-            # 船/模块名解析纠正 (本地候选, 无网络): 精确命中用库原名,
-            # 打错自动纠正并记入 corrections, 无解抛错附带建议。
-            resolve_option_cond(kind, c, corrections)
-    try:
-        template = build_server_payload(kind, conditions, size=per)
-        template = tighten_distance_payload(kind, template, conditions, coord_cache, notes)
-        if envelope is not None:
-            template = envelope.tighten(kind, template, conditions, notes)
-    except Contradiction as exc:
-        finish(notes, Status.CONTRADICTION, message=str(exc))
-        return [], 0, 0
-    notes.append(f"{pushed} 个条件服务器直查"
-                 + (" + 距离范围" if "distance" in template["filters"] else ""))
-    out = resume.setdefault('rows', []) if resume is not None else []
-    total, scanned, page = (resume.get('total', 0), resume.get('scanned', 0), resume.get('page', 0)) if resume is not None else (0, 0, 0)
-    seen = set(resume.get('seen', ())) if resume is not None else set()
-    emitted = {(r.get('id') if kind == 'stations' else r.get('id64'), r.get('system_name'), r.get('name')) for r in out}
-    caller_progress = progress
-    def progress(message, detail=None):
+        self.out = self.resume.setdefault('rows', []) if self.resume is not None else []
+        checkpoint = self.resume or {}
+        self.total = checkpoint.get('total', 0)
+        self.scanned = checkpoint.get('scanned', 0)
+        self.page = checkpoint.get('page', 0)
+        self.seen = set(checkpoint.get('seen', ()))
+        self.emitted = {self._emission_key(row) for row in self.out}
+        self.missing = set()
+        self.reason = Status.LIMIT
+        while len(self.out) < self.want and self.page < self.max_pages:
+            if self.cancelled():
+                self.reason = Status.CANCELLED
+                break
+            rs = self._fetch_page()
+            if rs is None:
+                break
+            if not rs:
+                self.reason = Status.EXHAUSTED
+                break
+            new_count = self._scan_page(rs)
+            eff = f"{len(self.out)*100//self.scanned}%" if self.scanned else "-"
+            _report(self.progress, f"服务器直查第{self.page+1}页, 已扫 {self.scanned}, 命中 {len(self.out)} (有效率{eff})...",
+                    phase="page", scanned=self.scanned, hits=len(self.out), total=self.total,
+                    page=self.page + 1, pages=self.max_pages, per=self.per, want=self.want)
+            if self.cancelled() and len(self.out) < self.want:
+                self.reason = Status.CANCELLED
+                break
+            if self.reason == Status.CANCELLED or len(self.out) >= self.want:
+                break
+            if not new_count:
+                self.reason = Status.DUPLICATE
+                break
+            if len(rs) < self.per:
+                self.reason = Status.EXHAUSTED
+                break
+            self.page += 1
+            if self.resume is not None:
+                self.resume.pop('batch', None)
+        if isinstance(self.total, (int, float)) and self.total >= 10000:
+            self.notes.append("服务器候选计数已封顶 (10000)，不代表全库总数")
+        if self.missing:
+            self.notes.append("部分候选缺少本地复核字段，无法确认: " + ", ".join(sorted(self.missing)))
+        finish(self.notes, self.reason, self.missing)
+        return self.out, self.total, self.scanned
+
+    def _plan(self):
+        if self.notes is None:
+            self.notes = []
+        if self.want < 1 or self.max_pages < 1 or not 1 <= self.page_size <= 500:
+            raise ValueError("结果数和页数必须大于零，每页数量必须在 1~500 之间")
+        from route_geometry import Envelope
+        self.envelope = Envelope(*self.route_bound) if self.route_bound is not None else None
+        if self.cancelled():
+            finish(self.notes, Status.CANCELLED, message="已手动停止，尚未发送请求")
+            return False
+        try:
+            self.conditions = normalize_conditions(self.kind, self.conditions)
+            self.template = build_server_payload(self.kind, self.conditions)
+        except Contradiction as exc:
+            finish(self.notes, Status.CONTRADICTION, message=str(exc))
+            return False
+        filters, pushed, pnotes, _ = plan_server_filters(self.kind, self.conditions)
+        self.ring_details = any(c.get('type') == 'rings' for c in self.conditions)
+        self.detailed = self.ring_details or self.kind == 'systems' and any(c.get('type') == 'system_details' or c.get('field') in COUNT_FIELDS for c in self.conditions)
+        self.cheap = [c for c in self.conditions if c.get('type') not in ('system_details', 'rings') and c.get('field') not in COUNT_FIELDS]
+        self.notes.extend(pnotes)
+        self.per = self.page_size
+        self.coord_cache = {}
+        if self.corrections is None:
+            self.corrections = []
+        for c in self.conditions:
+            if self.cancelled():
+                finish(self.notes, Status.CANCELLED, message="已手动停止")
+                return False
+            if c.get("type") == "distance" and c.get("ref_system"):
+                _report(self.caller_progress, f"正在解析参考星系: {c['ref_system']}...",
+                        phase="resolve", scanned=0, hits=0, total=0,
+                        page=0, pages=self.max_pages, want=self.want)
+                _resolve_distance_reference(c, self.coord_cache, self.corrections)
+            else:
+                # 船/模块名解析纠正 (本地候选, 无网络): 精确命中用库原名,
+                # 打错自动纠正并记入 corrections, 无解抛错附带建议。
+                resolve_option_cond(self.kind, c, self.corrections)
+        try:
+            self.template = build_server_payload(self.kind, self.conditions, size=self.per)
+            self.template = tighten_distance_payload(self.kind, self.template, self.conditions, self.coord_cache, self.notes)
+            if self.envelope is not None:
+                self.template = self.envelope.tighten(self.kind, self.template, self.conditions, self.notes)
+        except Contradiction as exc:
+            finish(self.notes, Status.CONTRADICTION, message=str(exc))
+            return False
+        self.notes.append(f"{pushed} 个条件服务器直查"
+                     + (" + 距离范围" if "distance" in self.template["filters"] else ""))
+        return True
+
+    def progress(self, message, detail=None):
         info = dict(detail or {})
         phase = info.get('phase', 'fetch')
-        steps = ['候选分页', '详细核验', '结果汇总'] if detailed else ['候选分页', '结果汇总']
+        steps = ['候选分页', '详细核验', '结果汇总'] if self.detailed else ['候选分页', '结果汇总']
         step = len(steps) if phase == 'page' else 2 if phase == 'details' else 1
-        info['overall'] = dict(scanned=max(0, scanned - (phase == 'details')), total=total,
-                               hits=len(out), want=want, page=page + 1, pages=max_pages,
-                               step=step, steps=len(steps), plan=steps, per=per)
-        _report(caller_progress, message, **info)
-    missing = set()
-    reason = Status.LIMIT
-    while len(out) < want and page < max_pages:
-        if cancelled():
-            reason = Status.CANCELLED
-            break
-        p = dict(template, page=page)
-        if resume is not None:
-            resume.update(page=page, scanned=scanned, seen=set(seen), total=total, display_scanned=scanned)
-        _report(progress, f"正在请求第{page + 1}页 (每页{per}条)，已命中 {len(out)}...",
-                phase="fetch", scanned=scanned, hits=len(out), total=total,
-                page=page, pages=max_pages, per=per, want=want)
-        d = resume.get('batch') if resume is not None else None
+        info['overall'] = dict(scanned=max(0, self.scanned - (phase == 'details')), total=self.total,
+                               hits=len(self.out), want=self.want, page=self.page + 1, pages=self.max_pages,
+                               step=step, steps=len(steps), plan=steps, per=self.per)
+        _report(self.caller_progress, message, **info)
+
+    def _fetch_page(self):
+        p = dict(self.template, page=self.page)
+        if self.resumable:
+            self.resume.update(page=self.page, scanned=self.scanned, seen=set(self.seen), total=self.total, display_scanned=self.scanned)
+        _report(self.progress, f"正在请求第{self.page + 1}页 (每页{self.per}条)，已命中 {len(self.out)}...",
+                phase="fetch", scanned=self.scanned, hits=len(self.out), total=self.total,
+                page=self.page, pages=self.max_pages, per=self.per, want=self.want)
+        d = self.resume.get('batch') if self.resumable else None
         if d is None:
-            url = f"{SPansh_BASE}/{kind}/search"
-            d = http(url, p) if http is not None else _http_json(url, p, compressed=True)
-            if resume is not None:
-                resume['batch'] = copy.deepcopy(d)
+            url = f"{SPansh_BASE}/{self.kind}/search"
+            if self.http is not None:
+                d = self.http(url, p)
+            else:
+                pages = search_page_cache.current.get()
+                options = {'pages': pages} if pages is not None else {}
+                d = _http_json(url, p, compressed=True, **options)
+            if self.resumable:
+                self.resume['batch'] = copy.deepcopy(d)
         else:
             d = copy.deepcopy(d)
-        if cancelled() and not finish_received_page:
-            reason = Status.CANCELLED
-            break
+        if self.cancelled() and not self.finish_received_page:
+            self.reason = Status.CANCELLED
+            return None
         if not isinstance(d, dict) or not isinstance(d.get("results"), list):
             raise ValueError(f"服务器响应无效: {str(d)[:300]}")
-        if page == 0:
-            total = d.get("count", 0)
-        if resume is not None:
-            resume['total'] = total
-        rs = d.get("results", [])
-        if not rs:
-            reason = Status.EXHAUSTED
-            break
-        if detailed:
-            import system_filters
+        if self.page == 0:
+            self.total = d.get("count", 0)
+        if self.resume is not None:
+            self.resume['total'] = self.total
+        return d["results"]
+
+    def _detail_blocks(self, rs):
+        survivors, pending = [], set()
+        for r in rs:
+            ident = _candidate_identity(self.kind, r)
+            if ident in self.seen or ident in pending:
+                continue
+            pending.add(ident)
+            if (not is_excluded_system(self.kind, r)
+                    and (self.envelope is None or self.envelope.contains(result_coords(self.kind, r)))
+                    and match_candidate(self.kind, r, self.cheap, self.coord_cache, self.template['filters'], self.missing)):
+                survivors.append(r)
+        block_size = min(32, max(8, self.want - len(self.out)))
+        blocks = [survivors[i:i + block_size] for i in range(0, len(survivors), block_size)]
+        block_for = {id(row): index for index, block in enumerate(blocks) for row in block}
+        return blocks, block_for
+
+    def _prepare_block(self, block):
+        import system_filters
+        shared_bodies = {}
+        if self.kind == 'systems':
+            system_filters.prepare(block, self.conditions, stop=self.stop, max_pages=self.max_pages,
+                                   body_records=shared_bodies,
+                                   progress=lambda: _report(self.progress, '正在复核星系详细条件…',
+                                       phase='details', scanned=self.scanned, hits=len(self.out),
+                                       total=self.total, page=self.page, pages=self.max_pages, want=self.want))
+        if self.ring_details:
+            import ring_conditions
+            non_ring = [c for c in self.conditions if c.get('type') != 'rings']
+            ring_survivors = [row for row in block if match_candidate(
+                self.kind, row, non_ring, self.coord_cache, self.template['filters'], self.missing)]
+            ring_conditions.prepare(self.kind, ring_survivors, self.conditions, stop=self.stop, body_records=shared_bodies)
+
+    def _emission_key(self, row):
+        return row.get('id' if self.kind == 'stations' else 'id64'), row.get('system_name'), row.get('name')
+
+    def _scan_page(self, rs):
+        if self.detailed:
             rs = [dict(r) for r in rs]
-            survivors, pending = [], set()
-            for r in rs:
-                ident = _candidate_identity(kind, r)
-                if ident in seen or ident in pending:
-                    continue
-                pending.add(ident)
-                if (not is_excluded_system(kind, r)
-                        and (envelope is None or envelope.contains(result_coords(kind, r)))
-                        and match_candidate(kind, r, cheap, coord_cache, template['filters'], missing)):
-                    survivors.append(r)
-            block_size = min(32, max(8, want - len(out)))
-            blocks = [survivors[i:i + block_size] for i in range(0, len(survivors), block_size)]
-            block_for = {id(row): index for index, block in enumerate(blocks) for row in block}
+            blocks, block_for = self._detail_blocks(rs)
             prepared = set()
-        interrupted = False
         new_count = 0
         for r in rs:
-            if cancelled() and not finish_received_page:
-                reason = Status.CANCELLED
+            if self.cancelled() and not self.finish_received_page:
+                self.reason = Status.CANCELLED
                 break
-            ident = _candidate_identity(kind, r)
-            if ident in seen:
+            ident = _candidate_identity(self.kind, r)
+            if ident in self.seen:
                 continue
-            seen.add(ident)
+            self.seen.add(ident)
             new_count += 1
-            scanned += 1
-            if resume is not None:
-                resume['display_scanned'] = scanned
-            if scanned % 16 == 0:
-                _report(progress, '正在核查候选…', phase='details' if detailed else 'fetch',
-                        scanned=scanned, total=total, hits=len(out), want=want)
-            if is_excluded_system(kind, r):
+            self.scanned += 1
+            if self.resume is not None:
+                self.resume['display_scanned'] = self.scanned
+            if self.scanned % 16 == 0:
+                _report(self.progress, '正在核查候选…', phase='details' if self.detailed else 'fetch',
+                        scanned=self.scanned, total=self.total, hits=len(self.out), want=self.want)
+            if is_excluded_system(self.kind, r):
                 continue
-            if envelope is not None and not envelope.contains(result_coords(kind, r)):
+            if self.envelope is not None and not self.envelope.contains(result_coords(self.kind, r)):
                 continue
-            if detailed and id(r) in block_for and block_for[id(r)] not in prepared:
+            if self.detailed and id(r) in block_for and block_for[id(r)] not in prepared:
                 index = block_for[id(r)]
-                block, shared_bodies = blocks[index], {}
                 try:
-                    if kind == 'systems':
-                        system_filters.prepare(block, conditions, stop=stop, max_pages=max_pages,
-                                               body_records=shared_bodies,
-                                               progress=lambda: _report(progress, '正在复核星系详细条件…',
-                                                   phase='details', scanned=scanned, hits=len(out),
-                                                   total=total, page=page, pages=max_pages, want=want))
-                    if ring_details:
-                        import ring_conditions
-                        non_ring = [c for c in conditions if c.get('type') != 'rings']
-                        ring_survivors = [row for row in block if match_candidate(
-                            kind, row, non_ring, coord_cache, template['filters'], missing)]
-                        ring_conditions.prepare(kind, ring_survivors, conditions, stop=stop, body_records=shared_bodies)
-                    prepared.add(index)
+                    self._prepare_block(blocks[index])
                 except InterruptedError:
-                    reason, interrupted = Status.CANCELLED, True
+                    self.reason = Status.CANCELLED
                     break
+                prepared.add(index)
             r.pop("_distances", None)
-            if match_candidate(kind, r, conditions, coord_cache, template["filters"], missing):
-                for c in conditions:
+            if match_candidate(self.kind, r, self.conditions, self.coord_cache, self.template["filters"], self.missing):
+                for c in self.conditions:
                     if c.get("type") == "distance":
-                        match_distance(kind, r, c, coord_cache)
+                        match_distance(self.kind, r, c, self.coord_cache)
                 # Tool-specific checks run before a match consumes the result limit.
-                if row_filter is not None and not row_filter(r):
+                if self.row_filter is not None and not self.row_filter(r):
                     continue
-                emitted_key = (r.get('id') if kind == 'stations' else r.get('id64'), r.get('system_name'), r.get('name'))
-                if emitted_key not in emitted:
-                    out.append(r)
-                    emitted.add(emitted_key)
-                    if on_results is not None:
+                emitted_key = self._emission_key(r)
+                if emitted_key not in self.emitted:
+                    self.out.append(r)
+                    self.emitted.add(emitted_key)
+                    if self.on_results is not None:
                         # Only fully verified new rows; callers own their snapshot.
-                        on_results([copy.deepcopy(r)])
-                if len(out) >= want:
-                    reason = Status.TARGET
+                        self.on_results([copy.deepcopy(r)])
+                if len(self.out) >= self.want:
+                    self.reason = Status.TARGET
                     break
-        eff = f"{len(out)*100//scanned}%" if scanned else "-"
-        _report(progress, f"服务器直查第{page+1}页, 已扫 {scanned}, 命中 {len(out)} (有效率{eff})...",
-                phase="page", scanned=scanned, hits=len(out), total=total,
-                page=page + 1, pages=max_pages, per=per, want=want)
-        if cancelled() and len(out) < want:
-            reason = Status.CANCELLED
-            break
-        if interrupted or len(out) >= want:
-            break
-        if not new_count:
-            reason = Status.DUPLICATE
-            break
-        if len(rs) < per:
-            reason = Status.EXHAUSTED
-            break
-        page += 1
-        if resume is not None:
-            resume.pop('batch', None)
-    if isinstance(total, (int, float)) and total >= 10000:
-        notes.append("服务器候选计数已封顶 (10000)，不代表全库总数")
-    if missing:
-        notes.append("部分候选缺少本地复核字段，无法确认: " + ", ".join(sorted(missing)))
-    finish(notes, reason, missing)
-    return out, total, scanned
+        return new_count
 
 
 def module_spec_suffix(c):

@@ -81,7 +81,7 @@ def main(operation, argv=None):
     except (ValueError, OSError) as exc:
         response = agent_cli._error_response(None, operation, 'invalid_request', str(exc), time.monotonic())
     agent_cli.log_call('finish', operation, response)
-    print(json.dumps(agent_cli._clean(response), ensure_ascii=False, allow_nan=False,
+    print(json.dumps(response, ensure_ascii=False, allow_nan=False,
                      indent=2 if args.pretty else None))
     if response['status'] == 'error':
         return 1 if response['error']['code'] in ('invalid_request', 'unknown_operation') else 2

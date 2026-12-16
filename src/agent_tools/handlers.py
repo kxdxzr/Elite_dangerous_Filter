@@ -84,7 +84,7 @@ def _options(args):
         return dict(groups=sorted(groups)), 'ok', dict(complete=True), {}
     if group not in groups:
         raise ValueError(f'Unknown options group {group!r}; available groups: ' + ', '.join(sorted(groups)))
-    return dict(group=group, values=_clean(groups[group])), 'ok', dict(complete=True), {}
+    return dict(group=group, values=groups[group]), 'ok', dict(complete=True), {}
 
 
 def _generic_search(kind, args):
@@ -98,8 +98,7 @@ def _generic_search(kind, args):
     corrections, notes = [], eng.SearchNotes()
     rows, total, scanned = eng.search(kind, normalized, want=want, max_pages=max_pages,
                                       stop=args['stop'], corrections=corrections, notes=notes,
-                                      page_size=page_size,
-                                      http=lambda url, payload: eng._http_json(url, payload, compressed=True))
+                                      page_size=page_size)
     results, truncated = _rows(rows, args['return_rows'], args['fields'])
     termination = notes.status
     if not termination.success and _stopped(args):
@@ -118,7 +117,7 @@ def _generic_search(kind, args):
                     termination=termination.value, pages_exhausted=termination == eng.Status.EXHAUSTED,
                     target_reached=len(rows) >= want, missing_fields=list(notes.missing_fields),
                     server_count=total, returned=len(results), truncated=truncated)
-    payload = dict(kind=kind, conditions=_clean(normalized), results=results)
+    payload = dict(kind=kind, conditions=normalized, results=results)
     extras = dict(notes=notes, corrections=corrections)
     return payload, status, coverage, extras
 
@@ -170,7 +169,7 @@ def _pve(args):
         confirmed_res=info.get('confirmed_res', 0), inferred_res=info.get('inferred_res', 0),
         hits=info.get('hits'), detail_requests=info.get('detail_requests'), unknown_excluded=unknown_excluded,
         returned=len(results), truncated=truncated)
-    payload = dict(criteria=_clean(vars(criteria)), results=results)
+    payload = dict(criteria=vars(criteria), results=results)
     extras = dict(notes=info.get('notes', []), errors=info.get('errors', []))
     return payload, status, coverage, extras
 
@@ -208,7 +207,7 @@ def _hge(args):
             if sent >= args['return_rows']:
                 return
             projected, _ = _rows([row], 1, args['fields'])
-            args['candidate_callback'](projected[0])
+            args['candidate_callback'](_clean(projected[0]))
             sent += 1
 
     streaming = {'on_results': on_results} if args.get('candidate_callback') else {}
@@ -234,7 +233,7 @@ def _hge(args):
         scanned=result['scanned'], server_count=result['total'],
         fetched_at=result.get('fetched_at'), returned=len(results), truncated=truncated)
     applied = result.get('criteria', criteria)
-    payload = dict(criteria=_clean(vars(applied)), results=results)
+    payload = dict(criteria=vars(applied), results=results)
     extras = dict(notes=result['notes'], errors=[result['error']] if result.get('error') else [],
                   fallback=result.get('fallback'))
     return payload, status, coverage, extras
@@ -293,7 +292,7 @@ def _engineer_shopping(args):
                 'Candidate scan incomplete.'),
         scanned=result['scanned'], server_count=result['total'],
         returned=len(results), truncated=truncated)
-    payload = dict(criteria=_clean(vars(criteria)), results=results)
+    payload = dict(criteria=vars(criteria), results=results)
     extras = dict(notes=result['notes'])
     return payload, status, coverage, extras
 
@@ -327,7 +326,7 @@ def _full_outfitting(args):
         rejected=result.get('rejected', 0), uncertain=result.get('uncertain', 0),
         incomplete=result.get('incomplete', 0), condition_failures=result.get('condition_failures', 0),
         returned=len(results), truncated=truncated)
-    payload = dict(criteria=_clean(result.get('criteria', vars(criteria))), results=results)
+    payload = dict(criteria=result.get('criteria', vars(criteria)), results=results)
     extras = dict(notes=result.get('notes', []), errors=result.get('errors', []),
                   diagnostics=result.get('diagnostics'),
                   warnings=['Snapshot may be stale; rebuild explicitly with refresh=true (network).']
@@ -372,7 +371,7 @@ def _waypoint_route(args):
                   'Some candidate pools are incomplete; the route may be suboptimal.')
     payload_keys = ('route', 'stops', 'total_ly', 'direct_ly', 'extra_ly', 'final_leg_ly',
                     'missing', 'endpoint_requirements', 'origin', 'destination')
-    payload = {key: _clean(result[key]) for key in payload_keys if key in result}
+    payload = {key: result[key] for key in payload_keys if key in result}
     coverage = dict(complete=pools_complete, reason=reason, route_found=route_found, pools=pools)
     extras = dict(notes=result.get('notes', []))
     return payload, status, coverage, extras
@@ -393,7 +392,7 @@ def _colonisation(args):
         scanned=info.get('scanned', 0), server_count=info.get('total', 0),
         unknown=info.get('unknown', 0), value_field=info.get('value_field', criteria.value_field),
         returned=len(results), truncated=truncated)
-    payload = dict(criteria=_clean(vars(criteria)), results=results)
+    payload = dict(criteria=vars(criteria), results=results)
     extras = {}
     return payload, status, coverage, extras
 
@@ -583,6 +582,7 @@ def _capabilities(_args):
                     for name in sorted(OPERATIONS)],
         limits=dict(default_return_rows=DEFAULT_RETURN_ROWS, max_return_rows=MAX_RETURN_ROWS,
                     deadline_seconds='optional, 0 < seconds <= 86400',
+                    reuse_seconds='0-30, default 30; ordinary CLI candidate pages only; 0 bypasses reuse',
                     fields='optional, non-empty list of row keys for the projection'),
         output='compact, standard (default), or full; explicit fields take precedence',
         notes=['Results are data snapshots with provenance, not live mission-board or stock guarantees.',

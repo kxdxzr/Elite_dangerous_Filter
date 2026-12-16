@@ -64,6 +64,7 @@ Windows PowerShell 5.1 的管道编码可能不是 UTF-8；非 ASCII 参数建�
 | `request_id` | 可选，响应原样回传；调用方可用于关联请求。CLI 日志不记录它。 |
 | `limits.return_rows` | 默认 200，范围 1–10000；限制响应结果行，不等于搜索的 `want`。超出时 `coverage.truncated` 为真。 |
 | `limits.fields` | 非空字符串数组，对支持结果行投影的操作逐行选键；不存在的键为 `null`。不会减少上游搜索或网络响应体积。 |
+| `limits.reuse_seconds` | 整数 0–30，默认 30。只对星系、站点、航母车位、工程师采购、途经路线的通用候选页生效。设为 0 时本次跳过候选页缓存读写；不清除已有记录。 |
 | `output` | 请求顶层字段。`standard`（默认）和 `full` 返回原有结果行；`compact` 只保留行内标量和空值，省略数组和嵌套对象（包括 `_hge`、`_distances`）。显式指定 `limits.fields` 时按指定字段返回。 |
 | `limits.deadline_seconds` | 可选有限时间预算，`0 < seconds <= 86400`；不设置时没有 CLI 自带截止时间。 |
 
@@ -79,6 +80,8 @@ Windows PowerShell 5.1 的管道编码可能不是 UTF-8；非 ASCII 参数建�
 退出码：`0` 为 `ok`／`partial`／`cancelled`；`1` 为 `invalid_request` 或 `unknown_operation`；`2` 为 `operation_failed`。进程被外部强杀、Python 启动失败或输入文件无法读取时，不保证产生有效 JSON。不要只看退出码，应同时解析 `status` 和操作专属 `coverage`。
 
 `coverage.complete` 说明该操作的覆盖或结束条件，不是实时性保证。分页计数可能有服务端 10000 上限；`server_count` 不一定是完整宇宙中的精确数量。非有限浮点数在 JSON 中处理为 `null`。
+
+启用候选页复用时，`coverage.page_reuse.hits` 表示本次命中页数，`max_age_seconds` 是最旧命中页的缓存年龄，`ttl_seconds` 是复用期限。只有相同 URL 和请求体的 gzip 候选页可复用，后续页还须匹配前一页版本；命中后重新解析并执行本地筛选。缓存位于独立的 `cli_search_pages_v1` 目录，最多 16 个槽，每槽压缩数据不超过 12 MiB。HGE 在线核验、全配件库存快照和其他工具自己的缓存不受此参数控制。
 
 `search_systems` 和 `search_stations` 的 `coverage.termination` 区分 `exhausted`、`target_reached`、`page_limit`、`duplicate_page`、`cancelled` 和 `contradiction`。`target_reached` 与 `pages_exhausted` 两个布尔值分别表示满足数量和取完分页；`missing_fields` 列出无法复核的字段。请勿从 `notes` 文案推断状态。
 

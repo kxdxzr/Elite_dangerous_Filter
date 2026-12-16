@@ -354,221 +354,248 @@ def reference_station(criteria, catalog, stop=None, progress=None):
 
 def search(criteria, want=100, max_pages=25, stop=None, progress=None, catalog=None, refresh=False,
            include_reference=False):
-    if type(want) is not int or want < 1 or type(max_pages) is not int or max_pages < 1:
-        raise ValueError('结果数和页数必须大于零')
-    notes = ['按已知规格目录逐项核验，不保证实时库存；默认已有全部 Power 配件购买资格。']
-    result = dict(rows=[], diagnostics=[], notes=notes, scanned=0, total=0, rejected=0,
-                  uncertain=0, identity_candidates=[], incomplete=0, condition_failures=0,
-                  stopped=False, complete=False, partial=False, errors=[], sources=[],
-                  catalog_revision=catalogue.REVISION, criteria=vars(criteria).copy(),
-                  search_limits=dict(want=want, max_pages=max_pages))
-    stage, page = '配件目录', 1
-    exhausted = True
+    return _OutfittingSearch(criteria, want, max_pages, stop, progress, catalog, refresh, include_reference).run()
 
-    def announce(text, detail=None):
-        if progress:
-            progress(text, detail)
 
-    def http(url, payload=None):
-        return request_json(url, payload, stop=stop, progress=announce)
+class _OutfittingSearch:
+    """Per-query source budgets, verified rows and inventory diagnostics."""
 
-    def failure(exc):
-        error = dict(source=stage, page=page, message=str(exc), status=getattr(exc, 'code', None))
-        result['errors'].append(error)
-        notes.append(f"{stage} / 第{page}页: {exc}")
+    def __init__(self, criteria, want, max_pages, stop, progress, catalog, refresh, include_reference):
+        self.criteria = criteria
+        self.want = want
+        self.max_pages = max_pages
+        self.stop = stop
+        self.progress = progress
+        self.catalog = catalog
+        self.refresh = refresh
+        self.include_reference = include_reference
 
-    try:
-        catalogue.check_stop(stop)
-        catalog = catalog if catalog is not None else catalogue.load(
-            stop, announce, refresh, http=http, include_special=criteria.special_equipment)
-        catalog = catalogue.prepare(catalog)
-        if include_reference:
-            announce('正在核验创世参照站…')
-            result['reference'] = reference_station(criteria, catalog, stop=stop, progress=announce)
-        if catalog.get('issues') or not catalog.get('items'):
-            notes.append('配件规格目录不完整，无法确认齐全')
-            result['catalog_issues'] = catalog.get('issues', [])
-            result['partial'] = True
-            return result
-        result.update(catalog_size=len(catalog['items']), catalog_built_at=catalog.get('built_at', ''),
-                      catalog_revision=catalog.get('release_version', catalogue.REVISION),
-                      catalog_sources=catalog.get('release_sources', []),
-                      catalog_rules_version=catalog.get('release_engine', 'bundled'),
-                      identity_revision=catalog.get('identity_revision', ''),
+    def run(self):
+        if type(self.want) is not int or self.want < 1 or type(self.max_pages) is not int or self.max_pages < 1:
+            raise ValueError('结果数和页数必须大于零')
+        self.notes = ['按已知规格目录逐项核验，不保证实时库存；默认已有全部 Power 配件购买资格。']
+        self.result = dict(rows=[], diagnostics=[], notes=self.notes, scanned=0, total=0, rejected=0,
+                      uncertain=0, identity_candidates=[], incomplete=0, condition_failures=0,
+                      stopped=False, complete=False, partial=False, errors=[], sources=[],
+                      catalog_revision=catalogue.REVISION, criteria=vars(self.criteria).copy(),
+                      search_limits=dict(want=self.want, max_pages=self.max_pages))
+        self.stage, self.page = '配件目录', 1
+        self.exhausted = True
+        try:
+            if not self._prepare_catalog():
+                return self.result
+            self._scan_sources()
+        except InterruptedError:
+            self.result['stopped'] = True
+            self.notes.append('已手动停止')
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            self.failure(exc)
+            self.exhausted = False
+        self.result['stopped'] = self.result['stopped'] or (self.stop is not None and self.stop.is_set())
+        self.result['complete'] = self.exhausted and not self.result['errors'] and not self.result['stopped']
+        self.result['partial'] = not self.result['complete']
+        if self.result['partial']:
+            self.notes.append('检索未完成，已保留通过核验的部分结果')
+        return self.result
+
+    def announce(self, text, detail=None):
+        if self.progress:
+            self.progress(text, detail)
+
+    def http(self, url, payload=None):
+        return request_json(url, payload, stop=self.stop, progress=self.announce)
+
+    def failure(self, exc):
+        error = dict(source=self.stage, page=self.page, message=str(exc), status=getattr(exc, 'code', None))
+        self.result['errors'].append(error)
+        self.notes.append(f"{self.stage} / 第{self.page}页: {exc}")
+
+    def _prepare_catalog(self):
+        catalogue.check_stop(self.stop)
+        self.catalog = self.catalog if self.catalog is not None else catalogue.load(
+            self.stop, self.announce, self.refresh, http=self.http, include_special=self.criteria.special_equipment)
+        self.catalog = catalogue.prepare(self.catalog)
+        if self.include_reference:
+            self.announce('正在核验创世参照站…')
+            self.result['reference'] = reference_station(self.criteria, self.catalog, stop=self.stop, progress=self.announce)
+        if self.catalog.get('issues') or not self.catalog.get('items'):
+            self.notes.append('配件规格目录不完整，无法确认齐全')
+            self.result['catalog_issues'] = self.catalog.get('issues', [])
+            self.result['partial'] = True
+            return False
+        self.result.update(catalog_size=len(self.catalog['items']), catalog_built_at=self.catalog.get('built_at', ''),
+                      catalog_revision=self.catalog.get('release_version', catalogue.REVISION),
+                      catalog_sources=self.catalog.get('release_sources', []),
+                      catalog_rules_version=self.catalog.get('release_engine', 'bundled'),
+                      identity_revision=self.catalog.get('identity_revision', ''),
                       catalog_special_size=sum(not catalogue.excluded_merc_spec(item)
-                                               for item in catalog.get('special_items', [])) if criteria.special_equipment else 0,
-                      catalog_conflicts=catalog.get('conflicts', []),
-                      catalog_shared_symbols=len(catalog.get('shared_symbols', [])),
-                      special_issues=catalog.get('special_issues', []) if criteria.special_equipment else [],
-                      special_errors=catalog.get('special_errors', []) if criteria.special_equipment else [])
-        if catalog.get('module_facts'):
-            notes.append('目录按数字物品ID去重，不要求工程师专售规格及限定科技配件。')
-        for excluded in catalog.get('unverified_exclusions', catalogue.default_unverified_exclusions()):
-            notes.append(f"满配件范围暂不包含身份待核实的 {excluded['name']} "
+                                               for item in self.catalog.get('special_items', [])) if self.criteria.special_equipment else 0,
+                      catalog_conflicts=self.catalog.get('conflicts', []),
+                      catalog_shared_symbols=len(self.catalog.get('shared_symbols', [])),
+                      special_issues=self.catalog.get('special_issues', []) if self.criteria.special_equipment else [],
+                      special_errors=self.catalog.get('special_errors', []) if self.criteria.special_equipment else [])
+        if self.catalog.get('module_facts'):
+            self.notes.append('目录按数字物品ID去重，不要求工程师专售规格及限定科技配件。')
+        for excluded in self.catalog.get('unverified_exclusions', catalogue.default_unverified_exclusions()):
+            self.notes.append(f"满配件范围暂不包含身份待核实的 {excluded['name']} "
                          f"{excluded['class']}{excluded['rating']}；不代表该规格不存在或无库存。")
-        contexts, seen = {}, set()
-        anchors = anchor_conditions(dict(catalog, items=[item for item in catalog['items']
-                                     if (criteria.ax_weapons or not catalogue.is_ax(item))
-                                     and (criteria.universal_limpets or not catalogue.is_universal_limpet(item))
-                                     and not catalogue.excluded_unverified_spec(item, catalog.get('unverified_exclusions'))
+        self.contexts, self.seen = {}, set()
+        self.anchors = anchor_conditions(dict(self.catalog, items=[item for item in self.catalog['items']
+                                     if (self.criteria.ax_weapons or not catalogue.is_ax(item))
+                                     and (self.criteria.universal_limpets or not catalogue.is_universal_limpet(item))
+                                     and not catalogue.excluded_unverified_spec(item, self.catalog.get('unverified_exclusions'))
                                      and not catalogue.excluded_hangar(item)]))
+        return True
 
-        def needs_power_context(row):
-            name = row.get('system_name')
-            named = any(key(name) == key(system) and key(row.get('name')) == key(station)
-                        for system, station, _ in ALL_MODULE_PUBLIC_STATIONS)
-            return not (excluded_station(row) or named or not name
-                        or row.get('system_controlling_power') and row.get('system_power_state'))
+    def needs_power_context(self, row):
+        name = row.get('system_name')
+        named = any(key(name) == key(system) and key(row.get('name')) == key(station)
+                    for system, station, _ in ALL_MODULE_PUBLIC_STATIONS)
+        return not (excluded_station(row) or named or not name
+                    or row.get('system_controlling_power') and row.get('system_power_state'))
 
-        def enrich_power(row):
-            if not needs_power_context(row):
-                return
-            name = row.get('system_name')
-            try:
-                announce(f"正在补查折扣背景… {row.get('name', '')}",
-                         dict(done=0, work_total=None, stage='优惠资料复核'))
-                context = system_context(row, http, contexts)
-            except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-                notes.append(f'{name}: {exc}')
-                return
-            for target, source in (('system_controlling_power', 'controlling_power'),
-                                   ('system_power_state', 'power_state'), ('needs_permit', 'needs_permit')):
-                if row.get(target) in (None, '') and source in context:
-                    row[target] = context[source]
+    def enrich_power(self, row):
+        if not self.needs_power_context(row):
+            return
+        name = row.get('system_name')
+        try:
+            self.announce(f"正在补查折扣背景… {row.get('name', '')}",
+                     dict(done=0, work_total=None, stage='优惠资料复核'))
+            context = system_context(row, self.http, self.contexts)
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            self.notes.append(f'{name}: {exc}')
+            return
+        for target, source in (('system_controlling_power', 'controlling_power'),
+                               ('system_power_state', 'power_state'), ('needs_permit', 'needs_permit')):
+            if row.get(target) in (None, '') and source in context:
+                row[target] = context[source]
 
-        remaining = max_pages
-        for stage, source_conditions in candidate_sources(criteria):
-            catalogue.check_stop(stop)
-            if remaining <= 0 or len(result['rows']) >= want:
-                exhausted = False
+    def _scan_sources(self):
+        remaining = self.max_pages
+        for self.stage, source_conditions in candidate_sources(self.criteria):
+            catalogue.check_stop(self.stop)
+            if remaining <= 0 or len(self.result['rows']) >= self.want:
+                self.exhausted = False
                 break
-            base_scanned = result['scanned']
-            base_hits = len(result['rows'])
-            page, inspected, reported_scanned, pages_used = 1, 0, 0, 0
+            self.base_scanned = self.result['scanned']
+            self.base_hits = len(self.result['rows'])
+            self.page, self.inspected, self.reported_scanned, self.pages_used = 1, 0, 0, 0
             source_notes = eng.SearchNotes()
-            source_info = dict(name=stage, complete=False, scanned=0, pages=0, total=0)
-            result['sources'].append(source_info)
-
-            def update(text, detail=None):
-                nonlocal page, pages_used, reported_scanned
-                if detail:
-                    reported_scanned = max(reported_scanned, detail.get('scanned', 0))
-                    if isinstance(detail.get('total'), int):
-                        source_info['total'] = max(source_info['total'], detail['total'])
-                    if detail.get('phase') == 'fetch':
-                        page = detail.get('page', 0) + 1
-                        pages_used = max(pages_used, page)
-                    result['scanned'] = base_scanned + max(reported_scanned, inspected)
-                    total = detail.get('total', 0)
-                    detail = dict(detail, scanned=result['scanned'], hits=len(result['rows']),
-                                  done=reported_scanned,
-                                  work_total=total if isinstance(total, int) and 0 < total < 10000 else None,
-                                  stage=f'{stage}: 候选核查')
-                else:
-                    # Keep the known candidate progress while a second source is
-                    # checked; otherwise the bar appears to jump back to zero at
-                    # the exact moment the last candidates need the most work.
-                    total = source_info['total']
-                    detail = dict(done=reported_scanned,
-                                  work_total=total if isinstance(total, int) and 0 < total < 10000 else None,
-                                  stage=f'{stage}: 库存复核')
-                announce(f'{stage}: {text}', detail)
-
-            def inspect(row):
-                nonlocal inspected
-                if stop is not None and stop.is_set():
-                    return False
-                inspected += 1
-                result['scanned'] = base_scanned + max(reported_scanned, inspected)
-                ident = row.get('id') or (row.get('system_name'), row.get('name'))
-                if ident in seen:
-                    return False
-                seen.add(ident)
-                if criteria.require_discount and needs_power_context(row):
-                    evidence = check_station(row, criteria, catalog, stock_only=True)
-                    # Definite stock/other-condition failures cannot be rescued
-                    # by Power data. Unresolved identities can still use the
-                    # existing exact-station second-source verification below.
-                    if not evidence['missing'] and not evidence['problems']:
-                        enrich_power(row)
-                        evidence = check_station(row, criteria, catalog)
-                else:
-                    evidence = check_station(row, criteria, catalog)
-                # Resolve nearly complete inventories through independent,
-                # explicitly named same-market records. No station whitelist.
-                if (catalog.get('module_facts') and evidence['unknown'] and not evidence['missing']
-                        and not evidence['problems'] and (not criteria.require_discount or not evidence['no_discount'])):
-                    try:
-                        update(f"正在用第二来源复核库存… {row.get('name', '')}")
-                        row['_edsm_modules'] = identity.edsm_stock(row, catalog['module_facts'], http)
-                        if row['_edsm_modules']:
-                            row['_stock_sources'] = ['Spansh', 'EDSM（未提供库存时间）']
-                            note = '第二来源未提供库存时间，合并核验不代表现场实时库存。'
-                            if note not in notes:
-                                notes.append(note)
-                            evidence = check_station(row, criteria, catalog)
-                    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-                        notes.append(f"{row.get('name')}: {exc}")
-                if evidence['matched']:
-                    update(f"正在补全结果资料… {row.get('name', '')}")
-                    complete_result_metadata(row, criteria, http, contexts, notes)
-                    evidence = check_station(row, criteria, catalog)
-                status = review_status(evidence, criteria)
-                evidence['review_status'] = status
-                row['_full_outfitting'] = evidence
-                if evidence['matched']:
-                    # Capture before the engine can fail on a later page.
-                    result['rows'].append(copy.deepcopy(row))
-                else:
-                    result['rejected'] += 1
-                    if status == 'identity_pending':
-                        result['uncertain'] += 1
-                    elif status == 'incomplete':
-                        result['incomplete'] += 1
-                    else:
-                        result['condition_failures'] += 1
-                    summary = {key: value for key, value in row.items() if key in
-                               ('name', 'system_name', 'type', 'distance', '_full_outfitting')}
-                    result['diagnostics'].append(summary)
-                    if status == 'identity_pending' and len(result['identity_candidates']) < 100:
-                        result['identity_candidates'].append(summary)
-                    result['diagnostics'].sort(key=lambda item: (
-                        item['_full_outfitting'].get('review_status') == 'identity_pending',
-                        item['_full_outfitting']['required'] > 0,
-                        item['_full_outfitting']['present'] / max(1, item['_full_outfitting']['required'])), reverse=True)
-                    del result['diagnostics'][100:]
-                return evidence['matched']
-
+            self.source_info = dict(name=self.stage, complete=False, scanned=0, pages=0, total=0)
+            self.result['sources'].append(self.source_info)
             try:
                 _, total, scanned = eng.search(
-                    'stations', [dict(type='distance', ref_system=criteria.reference, max_ly=criteria.radius),
-                                 dict(type='field', field='has_outfitting', op='true'), *source_conditions, *anchors],
-                    want=want - base_hits, max_pages=remaining, stop=stop, progress=update,
-                    notes=source_notes, row_filter=inspect, http=http)
-                source_info['total'] = total
-                result['scanned'] = base_scanned + scanned
-                source_info['complete'] = source_notes.status == eng.Status.EXHAUSTED
-                exhausted = exhausted and source_info['complete']
+                    'stations', [dict(type='distance', ref_system=self.criteria.reference, max_ly=self.criteria.radius),
+                                 dict(type='field', field='has_outfitting', op='true'), *source_conditions, *self.anchors],
+                    want=self.want - self.base_hits, max_pages=remaining, stop=self.stop, progress=self.update,
+                    notes=source_notes, row_filter=self.inspect, http=self.http)
+                self.source_info['total'] = total
+                self.result['scanned'] = self.base_scanned + scanned
+                self.source_info['complete'] = source_notes.status == eng.Status.EXHAUSTED
+                self.exhausted = self.exhausted and self.source_info['complete']
             except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-                failure(exc)
-                exhausted = False
+                self.failure(exc)
+                self.exhausted = False
             finally:
-                remaining -= pages_used
-                source_info.update(scanned=result['scanned'] - base_scanned, pages=pages_used)
-                result['total'] += source_info['total']
-                notes.extend(f'{stage}: {note}' for note in source_notes)
-    except InterruptedError:
-        result['stopped'] = True
-        notes.append('已手动停止')
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        failure(exc)
-        exhausted = False
-    result['stopped'] = result['stopped'] or (stop is not None and stop.is_set())
-    result['complete'] = exhausted and not result['errors'] and not result['stopped']
-    result['partial'] = not result['complete']
-    if result['partial']:
-        notes.append('检索未完成，已保留通过核验的部分结果')
-    return result
+                remaining -= self.pages_used
+                self.source_info.update(scanned=self.result['scanned'] - self.base_scanned, pages=self.pages_used)
+                self.result['total'] += self.source_info['total']
+                self.notes.extend(f'{self.stage}: {note}' for note in source_notes)
+
+    def update(self, text, detail=None):
+        if detail:
+            self.reported_scanned = max(self.reported_scanned, detail.get('scanned', 0))
+            if isinstance(detail.get('total'), int):
+                self.source_info['total'] = max(self.source_info['total'], detail['total'])
+            if detail.get('phase') == 'fetch':
+                self.page = detail.get('page', 0) + 1
+                self.pages_used = max(self.pages_used, self.page)
+            self.result['scanned'] = self.base_scanned + max(self.reported_scanned, self.inspected)
+            total = detail.get('total', 0)
+            detail = dict(detail, scanned=self.result['scanned'], hits=len(self.result['rows']),
+                          done=self.reported_scanned,
+                          work_total=total if isinstance(total, int) and 0 < total < 10000 else None,
+                          stage=f'{self.stage}: 候选核查')
+        else:
+            # Keep the known candidate progress while a second source is
+            # checked; otherwise the bar appears to jump back to zero at
+            # the exact moment the last candidates need the most work.
+            total = self.source_info['total']
+            detail = dict(done=self.reported_scanned,
+                          work_total=total if isinstance(total, int) and 0 < total < 10000 else None,
+                          stage=f'{self.stage}: 库存复核')
+        self.announce(f'{self.stage}: {text}', detail)
+
+    def inspect(self, row):
+        if self.stop is not None and self.stop.is_set():
+            return False
+        self.inspected += 1
+        self.result['scanned'] = self.base_scanned + max(self.reported_scanned, self.inspected)
+        ident = row.get('id') or (row.get('system_name'), row.get('name'))
+        if ident in self.seen:
+            return False
+        self.seen.add(ident)
+        evidence = self._verify_inventory(row)
+        self._record_result(row, evidence)
+        return evidence['matched']
+
+    def _verify_inventory(self, row):
+        if self.criteria.require_discount and self.needs_power_context(row):
+            evidence = check_station(row, self.criteria, self.catalog, stock_only=True)
+            # Definite stock/other-condition failures cannot be rescued
+            # by Power data. Unresolved identities can still use the
+            # existing exact-station second-source verification below.
+            if not evidence['missing'] and not evidence['problems']:
+                self.enrich_power(row)
+                evidence = check_station(row, self.criteria, self.catalog)
+        else:
+            evidence = check_station(row, self.criteria, self.catalog)
+        # Resolve nearly complete inventories through independent,
+        # explicitly named same-market records. No station whitelist.
+        if (self.catalog.get('module_facts') and evidence['unknown'] and not evidence['missing']
+                and not evidence['problems'] and (not self.criteria.require_discount or not evidence['no_discount'])):
+            try:
+                self.update(f"正在用第二来源复核库存… {row.get('name', '')}")
+                row['_edsm_modules'] = identity.edsm_stock(row, self.catalog['module_facts'], self.http)
+                if row['_edsm_modules']:
+                    row['_stock_sources'] = ['Spansh', 'EDSM（未提供库存时间）']
+                    note = '第二来源未提供库存时间，合并核验不代表现场实时库存。'
+                    if note not in self.notes:
+                        self.notes.append(note)
+                    evidence = check_station(row, self.criteria, self.catalog)
+            except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                self.notes.append(f"{row.get('name')}: {exc}")
+        if evidence['matched']:
+            self.update(f"正在补全结果资料… {row.get('name', '')}")
+            complete_result_metadata(row, self.criteria, self.http, self.contexts, self.notes)
+            evidence = check_station(row, self.criteria, self.catalog)
+        return evidence
+
+    def _record_result(self, row, evidence):
+        status = review_status(evidence, self.criteria)
+        evidence['review_status'] = status
+        row['_full_outfitting'] = evidence
+        if evidence['matched']:
+            # Capture before the engine can fail on a later page.
+            self.result['rows'].append(copy.deepcopy(row))
+        else:
+            self.result['rejected'] += 1
+            if status == 'identity_pending':
+                self.result['uncertain'] += 1
+            elif status == 'incomplete':
+                self.result['incomplete'] += 1
+            else:
+                self.result['condition_failures'] += 1
+            summary = {key: value for key, value in row.items() if key in
+                       ('name', 'system_name', 'type', 'distance', '_full_outfitting')}
+            self.result['diagnostics'].append(summary)
+            if status == 'identity_pending' and len(self.result['identity_candidates']) < 100:
+                self.result['identity_candidates'].append(summary)
+            self.result['diagnostics'].sort(key=lambda item: (
+                item['_full_outfitting'].get('review_status') == 'identity_pending',
+                item['_full_outfitting']['required'] > 0,
+                item['_full_outfitting']['present'] / max(1, item['_full_outfitting']['required'])), reverse=True)
+            del self.result['diagnostics'][100:]
 
 
 COLUMNS = [('system_name', '星系'), ('name', '站点'), ('distance', '距离 ly'),
@@ -643,11 +670,14 @@ def export_search_conditions(result, tr=lambda text: text):
     return '; '.join(f"{tr(label)}: {value if value is not None else tr('未记录')}" for label, value in fields)
 
 
-def export_table(result, tr=lambda text: text):
+def export_table(result, tr=lambda text: text, *, lazy=False):
+    records = _display_rows((result or {}).get('rows', []), tr)
+    return [tr(title) for _, title in COLUMNS], records if lazy else list(records)
+
+
+def _display_rows(rows, tr):
     from result_format import format_ly, format_ls
-    headers = [tr(title) for _, title in COLUMNS]
-    records = []
-    for row in (result or {}).get('rows', []):
+    for row in rows:
         evidence = row['_full_outfitting']
         low, high = evidence['discount_min'], evidence['discount_max']
         discount = tr('未确认公共折扣') if low is None else f'{low}%' if low == high else f'{low}–{high}%'
@@ -671,5 +701,4 @@ def export_table(result, tr=lambda text: text):
         for field in ('distance', 'distance_to_arrival', 'outfitting_updated_at'):
             if values.get(field) in (None, '', '-'):
                 values[field] = tr('Spansh未提供')
-        records.append([values.get(field) if values.get(field) not in (None, '') else '-' for field, _ in COLUMNS])
-    return headers, records
+        yield [values.get(field) if values.get(field) not in (None, '') else '-' for field, _ in COLUMNS]

@@ -265,7 +265,7 @@ def open_window(app):
         return tool.export_table(state['result'], app.localizer.language, app.localizer.tr)
 
     def render():
-        headers, records = tool.display_table(state['result'], app.localizer.language, app.localizer.tr)
+        headers, records = tool.display_table(state['result'], app.localizer.language, app.localizer.tr, lazy=True)
         columns = tuple(f'value_{index}' for index in range(len(headers)))
         tree.set_columns(columns)
         for key, title in zip(columns, headers):

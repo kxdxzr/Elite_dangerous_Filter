@@ -14,10 +14,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app_metadata
+import search_page_cache
 from agent_tools.handlers import OPERATIONS, log_call
 from agent_tools.protocol import (COMPACT, DEFAULT_RETURN_ROWS, INTERFACE_VERSION, MAX_RETURN_ROWS,
                                   _Deadline, _clean)
 from agent_tools.validation import _limit
+
+_REUSABLE_SEARCHES = frozenset({
+    'search_systems', 'search_stations', 'search_carrier_parking',
+    'search_engineer_shopping', 'search_waypoint_route',
+})
 
 
 def _error_response(request_id, operation, code, message, started, retryable=None, error_type=None):
@@ -28,14 +34,14 @@ def _error_response(request_id, operation, code, message, started, retryable=Non
         error['exception_type'] = error_type
     return dict(interface_version=INTERFACE_VERSION,
                 application_version=app_metadata.PROJECT_VERSION,
-                operation=operation, request_id=request_id, status='error',
+                operation=_clean(operation), request_id=_clean(request_id), status='error',
                 error=error, timings=dict(seconds=round(time.monotonic() - started, 3)))
 
 
 def _cancelled_response(request_id, operation, started):
     return dict(interface_version=INTERFACE_VERSION,
                 application_version=app_metadata.PROJECT_VERSION,
-                operation=operation, request_id=request_id, status='cancelled',
+                operation=operation, request_id=_clean(request_id), status='cancelled',
                 coverage=dict(complete=False,
                               reason='Stopped by the deadline or a stop signal before completing; '
                                      'no verified results are reported.'),
@@ -84,7 +90,16 @@ def run_request(request, progress=None, candidate_callback=None):
             arguments.pop('progress', None)
             if progress is not None:
                 arguments['progress'] = progress
-        payload, status, coverage, extras = spec['run'](arguments)
+        ttl = _limit(limits, 'reuse_seconds', 30, 0, 30)
+        pages = search_page_cache.CandidatePages(ttl) if ttl and operation in _REUSABLE_SEARCHES else None
+        token = search_page_cache.current.set(pages)
+        try:
+            payload, status, coverage, extras = spec['run'](arguments)
+        finally:
+            search_page_cache.current.reset(token)
+        if pages is not None:
+            coverage['page_reuse'] = dict(hits=pages.hits, max_age_seconds=round(pages.oldest, 3),
+                                          ttl_seconds=ttl)
     except (KeyboardInterrupt, InterruptedError):
         return _cancelled_response(request_id, operation, started)
     except json.JSONDecodeError as exc:
@@ -135,9 +150,9 @@ def main(argv=None):
         operation = request.get('operation') if isinstance(request, dict) else None
         log_call('start', operation if isinstance(operation, str) else None)
         def candidate(row):
-            event = dict(event='candidate', operation='search_hge', request_id=request.get('request_id'),
+            event = dict(event='candidate', operation='search_hge', request_id=_clean(request.get('request_id')),
                          result=row)
-            sys.stdout.write(json.dumps(_clean(event), ensure_ascii=False, allow_nan=False) + '\n')
+            sys.stdout.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + '\n')
             sys.stdout.flush()
         response = run_request(request, candidate_callback=candidate if args.stream_hge else None)
     log_call('finish', response.get('operation'), response)

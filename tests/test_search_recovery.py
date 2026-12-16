@@ -17,6 +17,26 @@ def candidate(name, **values):
 
 
 class SearchRecoveryTests(unittest.TestCase):
+    def test_partial_only_keeps_verified_hits_without_cloning_candidate_page(self):
+        class LargePayload:
+            def __deepcopy__(self, memo):
+                raise AssertionError('unverified page data should not be copied')
+
+        state = {'partial_only': True}
+        page = dict(count=2, results=[candidate('A'), candidate('B', bodies=LargePayload())])
+
+        def check(row):
+            if row['name'] == 'B':
+                raise gateway()
+            return True
+
+        with patch.object(eng, '_http_json', return_value=page):
+            rows, total, scanned = eng.search('systems', [], resume=state, row_filter=check)
+        self.assertEqual(([row['name'] for row in rows], total, scanned), (['A'], 2, 2))
+        self.assertTrue(state['paused'])
+        self.assertNotIn('batch', state)
+        self.assertNotIn('seen', state)
+
     def test_manual_stop_then_continue_reuses_page_and_preserves_matches(self):
         state, stop, stopped = {}, threading.Event(), [False]
         def check(row):

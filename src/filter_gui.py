@@ -1399,17 +1399,16 @@ class App:
         self.language.set(LANGUAGES[language])
         self.localizer.set_language(language)
 
-    def main_result_table(self):
+    def main_result_table(self, *, lazy=False):
         from main_csv import export_table
-        return export_table(self.results, getattr(self, '_result_kind', self.kind.get()),
+        return export_table(tuple(self.results) if lazy else self.results, getattr(self, '_result_kind', self.kind.get()),
                             getattr(self, '_result_conditions', []),
-                            self.localizer.language, self.localizer.tr)
+                            self.localizer.language, self.localizer.tr, lazy=lazy)
 
     def render_main_results(self):
         if not hasattr(self, '_result_conditions') or not hasattr(self, 'tree'):
             return
-        headers, records = self.main_result_table()
-        self.tree.delete(*self.tree.get_children())
+        headers, records = self.main_result_table(lazy=True)
         keys = ['name'] + [f'value_{i}' for i in range(1, len(headers))]
         if getattr(self, '_result_kind', '') == 'stations' and len(keys) > 1:
             keys[1] = 'system'
@@ -1418,17 +1417,15 @@ class App:
             self.tree.heading(column, text=title)
             self.tree.column(column, width=220 if column in ('name', 'system') else 180,
                              minwidth=80, stretch=False)
-        for values in records:
-            self.tree.insert('', 'end', values=values)
+        self.tree.render_rows(records)
 
     def _append_main_results(self, rows):
         """Main-thread only: append verified rows without rebuilding the table."""
         from main_csv import export_table
         self.results.extend(rows)
         _, records = export_table(rows, self._result_kind, self._result_conditions,
-                                  self.localizer.language, self.localizer.tr)
-        for values in records:
-            self.tree.insert('', 'end', values=values)
+                                  self.localizer.language, self.localizer.tr, lazy=True)
+        self.tree.render_rows(records, append=True)
 
     def bind_tool_state(self, key, window, variables, before_collect=None):
         """统一保存辅助窗口；关子窗口和关主窗口都能保存当前参数。"""
@@ -1553,7 +1550,6 @@ class App:
             self._main_request = copy.deepcopy((kind, conds, want, maxpages))
             self._main_comparison = copy.deepcopy(comparison)
             self.results = []
-            self.tree.delete(*self.tree.get_children())
         self._result_conditions = conds
         self._result_kind = kind
         self.render_main_results()
@@ -1647,26 +1643,15 @@ class App:
                     self.btn_run["state"] = "normal"
                     self.btn_stop["state"] = "disabled"
                     self.btn_continue['state'] = 'normal' if self._main_checkpoint.get('paused') else 'disabled'
-                    self.prog.stop()
-                    self.prog["mode"] = "determinate"
-                    if notes.status.success:
-                        self.prog["value"] = 100
-                        self.prog_pct.set("完成")
-                    elif notes.status == eng.Status.CANCELLED:
-                        self.prog_pct.set("已停止")
-                    else:
-                        self.prog_pct.set("未完成")
-                    if hasattr(self, '_search_progress'):
-                        self._search_progress.finish(notes.status.success)
+                    state = '已停止' if notes.status == eng.Status.CANCELLED else ''
+                    self._search_progress.finish(notes.status.success, state,
+                        counts=dict(scanned=scanned, total=total, hits=len(rows)))
                 self._post(self.root, show)
             except Exception as e:
                 self._post(self.root, lambda error=str(e): (
-                    messagebox.showerror("查询失败", error),
                     self.status.set("失败"),
-                    self.prog.stop(),
-                    self.prog.configure(mode="determinate"),
-                    self.prog_pct.set("失败"),
-                    self._search_progress.finish(False) if hasattr(self, '_search_progress') else None,
+                    self._search_progress.finish(False, '失败'),
+                    messagebox.showerror("查询失败", error),
                     self.btn_run.__setitem__("state", "normal"),
                     self.btn_continue.__setitem__('state', 'disabled'),
                     self.btn_stop.__setitem__("state", "disabled")))
@@ -1676,14 +1661,16 @@ class App:
     def _apply_progress(self, msg, info):
         if not hasattr(self, '_search_progress'):
             self._search_progress = SearchProgress(self.prog, self.prog_pct, self.localizer)
-        self.status.set(msg)
+        if not getattr(self, '_stop', None) or not self._stop.is_set():
+            self.status.set(msg)
         self._search_progress.update(msg, info)
 
     def stop_search(self):
         if getattr(self, "_stop", None):
             self._stop.set()
             self.status.set("正在停止...")
-            self.prog_pct.set("停止中")
+            if hasattr(self, '_search_progress'):
+                self._search_progress.stopping()
 
     def diagnose(self):
         try:
@@ -1849,7 +1836,8 @@ class App:
             stop.clear()
             button["state"] = "disabled"
             tracker.update()
-            tree.delete(*tree.get_children())
+            tree.clear_rows()
+            export_button['state'] = 'disabled'
             status.set("查询中...")
 
             def work():
@@ -1862,14 +1850,17 @@ class App:
                     def show():
                         reference.set(info["reference"])
                         tracker.finish(info['complete'])
-                        for row in rows:
+                        def values(row):
                             permit = row.get("needs_permit")
-                            tree.insert("", "end", tags=(row["_parking_category"],), values=(
+                            return (
                                 row.get("name"), format_ly(row["_parking_distance"]),
                                 format_population(row["_carrier_count"], "未知"),
                                 format_population(row["_station_count"], "未知"),
                                 row["_parking_label"], "需许可" if permit else ("免许可" if permit is False else "未知"),
-                                data_age(row.get("updated_at"))))
+                                data_age(row.get("updated_at")))
+
+                        tree.render_rows(map(values, rows), tags=lambda i: (rows[i]['_parking_category'],),
+                                         done=lambda: export_button.configure(state='normal'))
                         state = "范围内分页已取完" if info["complete"] else "检索未完成，当前为部分结果"
                         status.set(f"{info['reference']} 周围 {format_ly(info['radius'])} ly：扫描 {info['scanned']:,} 个星系，显示 {len(rows):,} 个；{state}。航母数量未知 {info['unknown']:,} 个。")
                         button["state"] = "normal"
@@ -1888,7 +1879,8 @@ class App:
         button = ttk.Button(controls, text="查找车位", command=run)
         button.pack(side="left", padx=6)
         ttk.Button(controls, text="停止", command=stop.set).pack(side="left")
-        ttk.Button(controls, text="导出 CSV", command=export_rows).pack(side="left", padx=6)
+        export_button = ttk.Button(controls, text="导出 CSV", command=export_rows)
+        export_button.pack(side="left", padx=6)
         self.bind_tool_state("carrier_parking", win, dict(reference=reference, radius=radius,
                               pages=pages, max_carriers=maximum, exclude_permit=no_permit))
         def close():
@@ -1955,7 +1947,7 @@ class App:
             btn["state"] = "disabled"
             tracker.update()
             status.set("查询中...")
-            tree.delete(*tree.get_children())
+            tree.clear_rows()
             a, b = va.get(), vb.get()
             populated, exclude = pop_only.get(), no_permit.get()
 
@@ -1969,13 +1961,14 @@ class App:
                         progress=lambda msg, detail=None: self._post(win, lambda: (status.set(msg), tracker.update(msg, detail))))
 
                     def show():
-                        for r in rows:
+                        def values(r):
                             permit = "需许可" if r.get("needs_permit") else "免许可"
-                            tree.insert("", "end", values=(
+                            return (
                                 r.get("name"), format_ly(r.get("_d_mid")),
                                 format_ly(r.get("_d_a")), format_ly(r.get("_d_b")),
                                 f"pop {format_population(r.get('population'), '?')} | "
-                                f"{r.get('allegiance')} | {permit}"))
+                                f"{r.get('allegiance')} | {permit}")
+                        tree.render_rows(map(values, rows))
                         va.set(info["a"])
                         tracker.finish(info.get('complete', False))
                         vb.set(info["b"])

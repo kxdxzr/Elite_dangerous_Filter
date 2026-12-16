@@ -6,9 +6,7 @@ from export_metadata import write_csv_provenance
 
 
 def replace_rows(tree, records):
-    tree.delete(*tree.get_children())
-    for index, values in enumerate(records):
-        tree.insert('', 'end', iid=str(index), values=values)
+    tree.render_rows(records, first_id=0)
 
 
 def export_csv(parent, language, table, *, protect_formulas=False, **provenance):

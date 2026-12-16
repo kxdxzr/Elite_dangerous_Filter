@@ -105,6 +105,8 @@ class SearchProgress:
         self.finished = 'idle'
         self.overall = None
         self.timer = None
+        self.state_text = ''
+        self.percent = 0
         localizer.register(self.render)
         def dispose(event):
             if event.widget is bar:
@@ -124,10 +126,15 @@ class SearchProgress:
         if self.overall is None:
             self.overall = OverallEstimate()
         self.overall.begin(continuing)
+        self.snapshot = ('', None)
+        self.state_text = ''
+        if not continuing:
+            self.percent = 0
         self.finished = None
         if self.timer is not None:
             self.bar.after_cancel(self.timer)
         self.timer = self.bar.after(1000, self.tick)
+        self.render()
 
     def tick(self):
         self.timer = None
@@ -136,6 +143,8 @@ class SearchProgress:
             self.timer = self.bar.after(1000, self.tick)
 
     def update(self, message='', detail=None):
+        if self.finished is not None:
+            self.begin()
         self.snapshot, self.finished = (message, detail), None
         if self.overall is not None and (detail or {}).get('overall'):
             self.overall.update(detail['overall'])
@@ -145,16 +154,23 @@ class SearchProgress:
         if self.overall is None:
             return text
         work = self.overall.work
+        timing = self.localizer.message('progress.elapsed', elapsed=duration_text(self.overall.seconds()))
+        if not work:
+            return text + '  ·  ' + timing
         total = work.get('total')
         coverage = f"{work.get('scanned', 0):,}/" + (f'{total:,}' if isinstance(total, (int, float)) and 0 < total < 10000 else '?')
         remaining = self.overall.remaining()
-        eta = (duration_text(remaining[0]) + '–' + duration_text(remaining[1])
-               if remaining else self.localizer.tr('估算中／暂无法可靠估算' if self.finished is None else '已暂停／结束'))
+        if remaining and not self.state_text and self.finished is None and self.percent < 100:
+            timing += '  ·  ' + self.localizer.message('progress.eta',
+                eta=duration_text(remaining[0]) + '–' + duration_text(remaining[1]))
         summary = self.localizer.message('progress.overall', page=work.get('page', 1),
             coverage=coverage, hits=work.get('hits', 0), want=work.get('want', '?'),
-            step=work.get('step', 1), steps=work.get('steps', '?'),
-            elapsed=duration_text(self.overall.seconds()), eta=eta)
-        return summary + '\n' + text
+            step=work.get('step', 1), steps=work.get('steps', '?'))
+        return summary + '\n' + text + '  ·  ' + timing
+
+    def stopping(self):
+        self.state_text = '停止中'
+        self.render()
 
     def render(self):
         if not self.bar.winfo_exists():
@@ -164,32 +180,38 @@ class SearchProgress:
             self.bar.configure(mode='determinate', value=0)
             self.label.set(self.localizer.tr('等待查询'))
             return
-        if self.finished is not None:
-            self.bar.stop()
-            self.bar.configure(mode='determinate')
-            if self.finished:
-                self.bar.configure(value=100)
-            self.label.set(self.with_overall(self.localizer.tr('检索完成' if self.finished else '已结束／未完成，详见状态')))
-            return
         message, detail = self.snapshot
         done, total, stage = measure(message, detail)
-        stage = self.localizer.tr(stage or '当前阶段')
-        if isinstance(total, (int, float)) and total > 0:
-            self.bar.stop()
-            self.bar.configure(mode='determinate', maximum=100, value=min(100, 100 * done / total))
-            self.label.set(self.with_overall(f'{stage}: {done:,}/{total:,} ({min(100, 100 * done / total):.1f}%)'))
+        work = self.overall.work if self.overall else {}
+        count = work.get('total')
+        known = isinstance(total, (int, float)) and total > 0
+        if self.finished:
+            self.percent = 100
+        elif isinstance(count, (int, float)) and 0 < count < 10000:
+            self.percent = min(100, 100 * work['scanned'] / count)
+        elif known:
+            self.percent = min(100, 100 * done / total)
+        self.bar.configure(mode='determinate', maximum=100, value=self.percent)
+        if self.state_text:
+            text = self.localizer.tr(self.state_text)
+        elif self.finished is not None:
+            text = self.localizer.tr('检索完成' if self.finished else '已结束／未完成，详见状态')
+        elif known:
+            text = f"{self.localizer.tr(stage or '当前阶段')}: {done:,}/{total:,} ({min(100, 100 * done / total):.1f}%)"
+        elif done:
+            text = self.localizer.message('progress.unknown', stage=self.localizer.tr(stage or '当前阶段'), done=done)
         else:
-            self.bar.stop()
-            # Unknown work is a count/status, not a fabricated percentage or
-            # a bouncing animation which hides already measured stage progress.
-            self.bar.configure(mode='determinate', maximum=100, value=0)
-            self.label.set(self.with_overall(self.localizer.message('progress.unknown', stage=stage, done=done)))
+            text = self.localizer.tr(stage or ('查询中...' if message else '准备中'))
+        self.label.set(self.with_overall(text))
 
-    def finish(self, complete=False):
+    def finish(self, complete=False, state_text='', *, counts=None):
         if self.overall is not None:
+            if counts and self.overall.work:
+                self.overall.work.update(counts)
             self.overall.pause()
         if self.timer is not None:
             self.bar.after_cancel(self.timer)
             self.timer = None
         self.finished = bool(complete)
+        self.state_text = state_text
         self.render()

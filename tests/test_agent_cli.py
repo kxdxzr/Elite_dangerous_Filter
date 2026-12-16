@@ -42,6 +42,82 @@ def fake_search(kind, conditions, *, want, max_pages, stop=None,
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_compressed_candidate_reuse_expiry_and_bypass(self):
+        import gzip
+        from io import BytesIO
+        import search_page_cache
+
+        def download(request, **kwargs):
+            row = dict(name='A', id64=17, x=1, y=0, z=0, stations=[dict(name='Base')])
+            stream = BytesIO(gzip.compress(json.dumps(dict(count=1, results=[row])).encode()))
+            stream.headers = {'Content-Encoding': 'gzip'}
+            return stream
+
+        args = dict(conditions=[dict(type='distance', ref_system='Sol', max_ly=10)])
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(search_page_cache, 'cache_directory', return_value=folder), \
+             patch.object(handlers.eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+             patch('request_control.request', side_effect=lambda url, op: op()), \
+             patch('urllib.request.urlopen', side_effect=download) as http, \
+             patch('search_page_cache.time.time', return_value=100) as clock:
+            first = run('search_systems', args, output='compact')
+            self.assertNotIn('stations', first['results'][0])
+            clock.return_value = 105
+            second = run('search_systems', args)
+            self.assertEqual(second['results'][0]['stations'][0]['name'], 'Base')
+            self.assertEqual(second['coverage']['page_reuse']['hits'], 1)
+            self.assertEqual(http.call_count, 1)
+            run('search_systems', args, limits={'reuse_seconds': 0})
+            self.assertEqual(http.call_count, 2)
+            clock.return_value = 130
+            run('search_systems', args)
+            self.assertEqual(http.call_count, 3)
+            run('search_systems', dict(args, page_size=100))
+            self.assertEqual(http.call_count, 4)
+            self.assertIsNone(search_page_cache.current.get())
+
+    def test_live_hge_and_full_outfitting_never_use_candidate_cache(self):
+        import search_page_cache
+
+        def check(args):
+            self.assertIsNone(search_page_cache.current.get())
+            return {}, 'ok', {'complete': True}, {}
+
+        for name in ('search_hge', 'search_full_outfitting'):
+            with self.subTest(name=name), patch.dict(agent_cli.OPERATIONS[name], run=check):
+                self.assertEqual(run(name, limits={'reuse_seconds': 30})['status'], 'ok')
+
+    def test_replaced_first_page_invalidates_old_later_pages(self):
+        import gzip
+        from io import BytesIO
+        import search_page_cache
+        from pathlib import Path
+
+        def download(request, **kwargs):
+            page = json.loads(request.data)['page']
+            row = dict(name=f'S{page}', id64=page + 1, x=1, y=0, z=0)
+            stream = BytesIO(gzip.compress(json.dumps(dict(count=2, results=[row])).encode()))
+            stream.headers = {'Content-Encoding': 'gzip'}
+            return stream
+
+        args = dict(page_size=1, want=2, conditions=[dict(type='distance', ref_system='Sol', max_ly=10)])
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(search_page_cache, 'cache_directory', return_value=folder), \
+             patch.object(handlers.eng, 'resolve_ref', return_value=('Sol', (0, 0, 0), False)), \
+             patch('request_control.request', side_effect=lambda url, op: op()), \
+             patch('urllib.request.urlopen', side_effect=download) as http, \
+             patch('search_page_cache.time.time', return_value=100) as clock:
+            run('search_systems', dict(args, want=1))
+            first = next(Path(folder).rglob('*.gzpage'))
+            run('search_systems', args)
+            self.assertEqual(run('search_systems', args)['coverage']['page_reuse']['hits'], 2)
+            self.assertEqual(http.call_count, 2)
+            first.write_bytes(b'corrupt')
+            clock.return_value = 105
+            response = run('search_systems', args)
+            self.assertEqual(response['coverage']['page_reuse']['hits'], 0)
+            self.assertEqual(http.call_count, 4)
+
     def test_small_cli_search_stops_early_and_respects_fixed_paging(self):
         calls = []
 

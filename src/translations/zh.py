@@ -2,7 +2,9 @@
 CATALOG = {}
 FRAGMENTS = {}
 MESSAGES = {
-    'progress.overall': '整体：第{page}页，已扫描 {coverage}，命中 {hits}/{want}；本页步骤 {step}/{steps}（分批循环）\n已用时 {elapsed}；预计剩余约 {eta}',
+    'progress.overall': '第 {page} 页  ·  已扫描 {coverage}  ·  命中 {hits}/{want}  ·  本页步骤 {step}/{steps}',
+    'progress.elapsed': '已用时 {elapsed}',
+    'progress.eta': '预计剩余 {eta}',
     'csv.field': '{label}',
     'csv.distance': '距 {reference}（ly）',
     'csv.planets': '匹配天体（{index}）',

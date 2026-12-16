@@ -22,8 +22,27 @@ class ProgressTests(unittest.TestCase):
         self.assertIn('Body batches: 2/8', text)
         self.assertIn('Elapsed', text)
         tracker.finish(False)
-        self.assertIn('Paused / ended', label.set.call_args.args[0])
+        self.assertIn('incomplete', label.set.call_args.args[0])
+        self.assertNotIn('remaining', label.set.call_args.args[0])
         bar.after_cancel.assert_called()
+
+    def test_overall_survives_stage_changes_and_stop_then_resets(self):
+        bar, label, localizer = Mock(), Mock(), Mock()
+        localizer.tr.side_effect = lambda s: translate(s, 'en')
+        localizer.message.side_effect = lambda key, **values: message(key, 'en', **values)
+        tracker = SearchProgress(bar, label, localizer)
+        tracker.update('', dict(done=9, work_total=10, overall=dict(scanned=300, total=600)))
+        self.assertEqual(bar.configure.call_args.kwargs['value'], 50)
+        tracker.stopping()
+        tracker.update('waiting', dict(done=0, work_total=None))
+        tracker.tick()
+        self.assertIn('Stopping', label.set.call_args.args[0])
+        tracker.finish(False, '已停止')
+        self.assertIn('Stopped', label.set.call_args.args[0])
+        self.assertEqual(bar.configure.call_args.kwargs['value'], 50)
+        tracker.begin()
+        self.assertEqual(bar.configure.call_args.kwargs['value'], 0)
+        self.assertNotIn('300/600', label.set.call_args.args[0])
 
     def test_eta_requires_samples_and_unknown_totals_are_not_invented(self):
         now = [0.0]

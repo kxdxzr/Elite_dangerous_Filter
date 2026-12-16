@@ -468,223 +468,261 @@ def search(criteria, progress=None, stop=None, refresh=False, resume=None, on_re
 
 
 def _search(criteria, progress=None, stop=None, refresh=False, resume=None, on_results=None):
-    c = criteria.validate()
-    if stop is not None and stop.is_set():
-        return dict(scanned=0, total=0, complete=False, unknown=0,
-                    reason='Search cancelled; results are incomplete.', value_field=c.value_field), []
-    conditions = [{'field': 'population', 'op': 'between', 'min': 0, 'max': 0},
-                  {'field': 'needs_permit', 'op': 'false'}]
-    if c.minimum_value is not None:
-        conditions.append({'field': c.value_field, 'op': '>', 'text': c.minimum_value})
-    if c.reference:
-        conditions.append({'type': 'distance', 'ref_system': c.reference,
-                           'min_ly': None, 'max_ly': c.radius, 'mode': 'inside'})
-    payload = eng.build_server_payload('systems', conditions, size=500)
-    reference_coords = None
-    if c.reference:
-        canonical, reference_coords, _ = eng.resolve_ref(c.reference)
-        payload['reference_system'] = canonical
-    def cheap_candidate(system):
-        if c.minimum_value is not None:
-            value = number(system.get(c.value_field))
-            if value is None or value <= c.minimum_value:
-                return False
-        if c.radius is not None:
-            xyz = tuple(number(system.get(axis)) for axis in ('x', 'y', 'z'))
-            if None in xyz or eng.dist3(xyz, reference_coords) > c.radius:
-                return False
-        return True
-    rows = resume.setdefault('rows', []) if resume is not None else []
-    seen = set(resume.get('seen', ())) if resume is not None else set()
-    scanned, unknown = (resume.get('scanned', 0), resume.get('unknown', 0)) if resume is not None else (0, 0)
-    emitted = {r.get('id64', r['name'].casefold()) for r in rows}
-    complete, reason = False, 'Search incomplete.'
-    total = resume.get('total', 0) if resume is not None else 0
-    verified = scanned
-    caller_progress = progress
-    plan = ['候选分页', '站点复核']
-    if c.body_groups or c.ring_groups:
-        plan.append('天体批次')
-    if c.populated_radius is not None or c.populated_min_distance is not None:
-        plan.append('最近有人星系核验')
-    plan.append('本页候选核查')
-    page = resume.get('page', 0) if resume is not None else 0
-    def progress(message, detail=None):
-        info = dict(detail or {})
-        stage = info.get('stage', '候选分页')
-        info['overall'] = dict(scanned=verified, total=total, hits=len(rows), want=c.want,
-                               page=page + 1, step=plan.index(stage) + 1 if stage in plan else 1,
-                               steps=len(plan), plan=plan, per=500)
-        eng._report(caller_progress, message, **info)
-    try:
-        for page in count(resume.get('page', 0) if resume is not None else 0):
-            check_stop(stop)
-            if resume is not None:
-                resume.update(page=page, seen=set(seen), scanned=scanned, unknown=unknown,
-                              display_scanned=scanned, display_unknown=unknown, total=total)
-            if progress:
-                eng._report(progress, f'Page {page + 1}; scanned {scanned}; matches {len(rows)}',
-                            scanned=scanned, total=total)
-            import copy
-            data = resume.get('batch') if resume is not None else None
-            if data is None:
-                data = eng._http_json(eng.SPansh_BASE + '/systems/search', dict(payload, page=page), compressed=True)
-                if resume is not None:
-                    resume['batch'] = copy.deepcopy(data)
-            else:
-                data = copy.deepcopy(data)
-            check_stop(stop)
-            candidates = data.get('results') if isinstance(data, dict) else None
-            if not isinstance(candidates, list):
-                raise ValueError('Invalid system response.')
-            if page == 0:
-                total = data.get('count', 0)
-            if resume is not None:
-                resume['total'] = total
-            missing_stations = [s['name'] for s in candidates if isinstance(s, dict) and s.get('name')
-                                and number(s.get('population')) == 0 and s.get('needs_permit') is False
-                                and 'stations' not in s and not eng.is_excluded_system('systems', s)
-                                and s.get('id64', s['name'].casefold()) not in seen and cheap_candidate(s)]
-            confirmed = {}
-            for start in range(0, len(missing_stations), 16):
-                eng._report(progress, 'Verifying station records', stage='站点复核',
-                            done=start, work_total=len(missing_stations))
-                confirmed.update(confirm_station_absence(missing_stations[start:start + 16], refresh, stop))
-                eng._report(progress, 'Verifying station records', stage='站点复核',
-                            done=min(start + 16, len(missing_stations)), work_total=len(missing_stations))
-            accepted, added = [], 0
-            for system in candidates:
-                if not isinstance(system, dict) or not system.get('name'):
-                    raise ValueError('Missing system identity.')
-                ident = system.get('id64', system['name'].casefold())
-                if ident in seen:
-                    continue
-                seen.add(ident)
-                scanned += 1
-                if resume is not None:
-                    resume['display_scanned'] = scanned
-                added += 1
-                if system['name'].casefold() in confirmed:
-                    system = dict(system, stations=confirmed[system['name'].casefold()])
-                hit = eligible(system)
-                if hit is None:
-                    unknown += 1
-                if hit is not True:
-                    continue
-                if c.minimum_value is not None:
-                    value = number(system.get(c.value_field))
-                    if value is None:
-                        unknown += 1
-                        continue
-                    if value <= c.minimum_value:
-                        continue
-                if c.radius is not None:
-                    xyz = tuple(number(system.get(axis)) for axis in ('x', 'y', 'z'))
-                    if None in xyz:
-                        unknown += 1
-                        continue
-                    distance = eng.dist3(xyz, reference_coords)
-                    if distance > c.radius:
-                        continue
-                    system = dict(system, distance=distance)
-                accepted.append(system)
-            bodies = {}
-            verified = scanned - len(accepted)
-            if resume is not None:
-                resume['display_unknown'] = unknown
-            block_end, neighbours = 0, {}
-            for index, system in enumerate(accepted):
-                verified = scanned - len(accepted) + index
-                eng._report(progress, f'Checking candidate {index + 1}/{len(accepted)}',
-                            stage='本页候选核查', done=index, work_total=len(accepted))
-                check_stop(stop)
-                if index >= block_end:
-                    near_enabled = c.populated_radius is not None or c.populated_min_distance is not None
-                    limit = 8 if near_enabled else 32
-                    block_end = min(len(accepted), index + min(limit, max(1, c.want - len(rows))))
-                    block = accepted[index:block_end]
-                    bodies = {}
-                    if c.body_groups or c.ring_groups:
-                        eng._report(progress, 'Loading body records', stage='天体批次', done=index,
-                                    work_total=len(accepted))
-                        chunks = [[row['name'] for row in block[start:start + 8]] for start in range(0, len(block), 8)]
-                        with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
-                            futures = [pool.submit(load_bodies, chunk, refresh, stop) for chunk in chunks]
-                            for future in futures:
-                                bodies.update(future.result())
-                    neighbours = {}
-                    if c.populated_radius is not None or c.populated_min_distance is not None:
-                        eligible_neighbours = []
-                        for row in block:
-                            records = bodies.get(row['name'].casefold(), [])
-                            annotate_relationships(records)
-                            if combine([match_groups(records, c.body_groups, c.body_mode)[0],
-                                        match_groups(records, c.ring_groups, c.ring_mode, rings=True)[0]]) is True:
-                                eligible_neighbours.append(row)
-                        eng._report(progress, 'Verifying nearby systems', stage='最近有人星系核验',
-                                    done=index, work_total=len(accepted))
-                        neighbours = _neighbours_batch(eligible_neighbours, c, stop)
-                records = bodies.get(system['name'].casefold(), [])
-                annotate_relationships(records)
-                body_hit, body_names = match_groups(records, c.body_groups, c.body_mode)
-                ring_hit, ring_names = match_groups(records, c.ring_groups, c.ring_mode, rings=True)
-                hit = combine([body_hit, ring_hit])
-                if hit is None:
-                    unknown += 1
-                if hit is not True:
-                    continue
-                neighbour, population, distance = '', None, None
-                neighbour_evidence = {}
-                if c.populated_radius is not None or c.populated_min_distance is not None:
-                    if resume is not None:
-                        resume['display_unknown'] = unknown
-                    result = neighbours[system['name'].casefold()]
-                    if isinstance(result, Exception):
-                        raise result
-                    (hit, neighbour, population, distance), neighbour_evidence = result
-                    if hit is None:
-                        unknown += 1
-                    if hit is not True:
-                        continue
-                    if c.populated_min_distance is not None and distance < c.populated_min_distance:
-                        continue
-                # System summaries already contain per-body scan values: no extra network
-                # requests just to display prices. Reuse full records if fetched for groups.
-                prices, prices_complete = top_scan_planets(
-                    bodies.get(system['name'].casefold(), system.get('bodies')),
-                    system.get('body_count'))
-                row = dict(system, _top_scan_planets=prices, _top_scan_complete=prices_complete,
-                           _body_matches=body_names, _ring_matches=ring_names,
-                           _relations='; '.join(f"{b['name']}: {b['_relations']}" for b in records if b.get('_relations')),
-                            _neighbour=neighbour, _neighbour_population=population,
-                            _neighbour_pad=neighbour_evidence.get('pad', '情况未知') if neighbour else '',
-                           _neighbour_distance=distance)
-                row_ident = row.get('id64', row['name'].casefold())
-                if row_ident not in emitted:
-                    rows.append(row)
-                    emitted.add(row_ident)
-                    if on_results is not None:
-                        on_results([copy.deepcopy(row)])
-                verified = scanned - len(accepted) + index + 1
-                if len(rows) >= c.want:
+    return _ColonySearch(criteria, progress, stop, refresh, resume, on_results).run()
+
+
+class _ColonySearch:
+    """Keep continuation checkpoints and progress tied to the current search."""
+
+    def __init__(self, criteria, progress, stop, refresh, resume, on_results):
+        self.c = criteria.validate()
+        self.caller_progress = progress
+        self.stop = stop
+        self.refresh = refresh
+        self.resume = resume
+        self.on_results = on_results
+
+    def run(self):
+        if self.stop is not None and self.stop.is_set():
+            return dict(scanned=0, total=0, complete=False, unknown=0,
+                        reason='Search cancelled; results are incomplete.', value_field=self.c.value_field), []
+        self._prepare()
+        complete, reason = False, 'Search incomplete.'
+        try:
+            for self.page in count(self.page):
+                candidates = self._fetch_page()
+                confirmed = self._verify_stations(candidates)
+                accepted, added = self._filter_page(candidates, confirmed)
+                self._verify_candidates(accepted)
+                if len(self.rows) >= self.c.want:
                     reason = 'Result limit reached; results are incomplete.'
                     break
-            if len(rows) >= c.want:
+                self.verified = self.scanned
+                eng._report(self.progress, f'Page {self.page + 1}; scanned {self.scanned}; matches {len(self.rows)}',
+                            scanned=self.scanned, total=self.total)
+                if candidates and not added:
+                    reason = 'Repeated system page; results are incomplete.'
+                    break
+                if len(candidates) < 500:
+                    complete = True
+                    reason = 'All supplied candidate pages fetched.'
+                    break
+                if self.resume is not None:
+                    self.resume.pop('batch', None)
+        except InterruptedError as exc:
+            reason = str(exc)
+        eng._report(self.progress, reason, stage='本页候选核查', done=self.verified, work_total=self.total if 0 < self.total < 10000 else None)
+        return dict(scanned=self.scanned, total=self.total, complete=complete, unknown=self.unknown,
+                    reason=reason, value_field=self.c.value_field), self.rows
+
+    def _prepare(self):
+        conditions = [{'field': 'population', 'op': 'between', 'min': 0, 'max': 0},
+                      {'field': 'needs_permit', 'op': 'false'}]
+        if self.c.minimum_value is not None:
+            conditions.append({'field': self.c.value_field, 'op': '>', 'text': self.c.minimum_value})
+        if self.c.reference:
+            conditions.append({'type': 'distance', 'ref_system': self.c.reference,
+                               'min_ly': None, 'max_ly': self.c.radius, 'mode': 'inside'})
+        self.payload = eng.build_server_payload('systems', conditions, size=500)
+        self.reference_coords = None
+        if self.c.reference:
+            canonical, self.reference_coords, _ = eng.resolve_ref(self.c.reference)
+            self.payload['reference_system'] = canonical
+        self.rows = self.resume.setdefault('rows', []) if self.resume is not None else []
+        self.seen = set(self.resume.get('seen', ())) if self.resume is not None else set()
+        self.scanned, self.unknown = (self.resume.get('scanned', 0), self.resume.get('unknown', 0)) if self.resume is not None else (0, 0)
+        self.emitted = {r.get('id64', r['name'].casefold()) for r in self.rows}
+        self.total = self.resume.get('total', 0) if self.resume is not None else 0
+        self.verified = self.scanned
+        self.plan = ['候选分页', '站点复核']
+        if self.c.body_groups or self.c.ring_groups:
+            self.plan.append('天体批次')
+        if self.c.populated_radius is not None or self.c.populated_min_distance is not None:
+            self.plan.append('最近有人星系核验')
+        self.plan.append('本页候选核查')
+        self.page = self.resume.get('page', 0) if self.resume is not None else 0
+
+    def cheap_candidate(self, system):
+        if self.c.minimum_value is not None:
+            value = number(system.get(self.c.value_field))
+            if value is None or value <= self.c.minimum_value:
+                return False
+        if self.c.radius is not None:
+            xyz = tuple(number(system.get(axis)) for axis in ('x', 'y', 'z'))
+            if None in xyz or eng.dist3(xyz, self.reference_coords) > self.c.radius:
+                return False
+        return True
+
+    def progress(self, message, detail=None):
+        info = dict(detail or {})
+        stage = info.get('stage', '候选分页')
+        info['overall'] = dict(scanned=self.verified, total=self.total, hits=len(self.rows), want=self.c.want,
+                               page=self.page + 1, step=self.plan.index(stage) + 1 if stage in self.plan else 1,
+                               steps=len(self.plan), plan=self.plan, per=500)
+        eng._report(self.caller_progress, message, **info)
+
+    def _fetch_page(self):
+        check_stop(self.stop)
+        if self.resume is not None:
+            self.resume.update(page=self.page, seen=set(self.seen), scanned=self.scanned, unknown=self.unknown,
+                          display_scanned=self.scanned, display_unknown=self.unknown, total=self.total)
+        if self.progress:
+            eng._report(self.progress, f'Page {self.page + 1}; scanned {self.scanned}; matches {len(self.rows)}',
+                        scanned=self.scanned, total=self.total)
+        import copy
+        data = self.resume.get('batch') if self.resume is not None else None
+        if data is None:
+            data = eng._http_json(eng.SPansh_BASE + '/systems/search', dict(self.payload, page=self.page), compressed=True)
+            if self.resume is not None:
+                self.resume['batch'] = copy.deepcopy(data)
+        else:
+            data = copy.deepcopy(data)
+        check_stop(self.stop)
+        candidates = data.get('results') if isinstance(data, dict) else None
+        if not isinstance(candidates, list):
+            raise ValueError('Invalid system response.')
+        if self.page == 0:
+            self.total = data.get('count', 0)
+        if self.resume is not None:
+            self.resume['total'] = self.total
+        return candidates
+
+    def _verify_stations(self, candidates):
+        missing_stations = [s['name'] for s in candidates if isinstance(s, dict) and s.get('name')
+                            and number(s.get('population')) == 0 and s.get('needs_permit') is False
+                            and 'stations' not in s and not eng.is_excluded_system('systems', s)
+                            and s.get('id64', s['name'].casefold()) not in self.seen and self.cheap_candidate(s)]
+        confirmed = {}
+        for start in range(0, len(missing_stations), 16):
+            eng._report(self.progress, 'Verifying station records', stage='站点复核',
+                        done=start, work_total=len(missing_stations))
+            confirmed.update(confirm_station_absence(missing_stations[start:start + 16], self.refresh, self.stop))
+            eng._report(self.progress, 'Verifying station records', stage='站点复核',
+                        done=min(start + 16, len(missing_stations)), work_total=len(missing_stations))
+        return confirmed
+
+    def _filter_page(self, candidates, confirmed):
+        accepted, added = [], 0
+        for system in candidates:
+            if not isinstance(system, dict) or not system.get('name'):
+                raise ValueError('Missing system identity.')
+            ident = system.get('id64', system['name'].casefold())
+            if ident in self.seen:
+                continue
+            self.seen.add(ident)
+            self.scanned += 1
+            if self.resume is not None:
+                self.resume['display_scanned'] = self.scanned
+            added += 1
+            if system['name'].casefold() in confirmed:
+                system = dict(system, stations=confirmed[system['name'].casefold()])
+            hit = eligible(system)
+            if hit is None:
+                self.unknown += 1
+            if hit is not True:
+                continue
+            if self.c.minimum_value is not None:
+                value = number(system.get(self.c.value_field))
+                if value is None:
+                    self.unknown += 1
+                    continue
+                if value <= self.c.minimum_value:
+                    continue
+            if self.c.radius is not None:
+                xyz = tuple(number(system.get(axis)) for axis in ('x', 'y', 'z'))
+                if None in xyz:
+                    self.unknown += 1
+                    continue
+                distance = eng.dist3(xyz, self.reference_coords)
+                if distance > self.c.radius:
+                    continue
+                system = dict(system, distance=distance)
+            accepted.append(system)
+        return accepted, added
+
+    def _load_block(self, accepted, index):
+        near_enabled = self.c.populated_radius is not None or self.c.populated_min_distance is not None
+        limit = 8 if near_enabled else 32
+        block_end = min(len(accepted), index + min(limit, max(1, self.c.want - len(self.rows))))
+        block = accepted[index:block_end]
+        bodies = {}
+        if self.c.body_groups or self.c.ring_groups:
+            eng._report(self.progress, 'Loading body records', stage='天体批次', done=index,
+                        work_total=len(accepted))
+            chunks = [[row['name'] for row in block[start:start + 8]] for start in range(0, len(block), 8)]
+            with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
+                futures = [pool.submit(load_bodies, chunk, self.refresh, self.stop) for chunk in chunks]
+                for future in futures:
+                    bodies.update(future.result())
+        neighbours = {}
+        if self.c.populated_radius is not None or self.c.populated_min_distance is not None:
+            eligible_neighbours = []
+            for row in block:
+                records = bodies.get(row['name'].casefold(), [])
+                annotate_relationships(records)
+                if combine([match_groups(records, self.c.body_groups, self.c.body_mode)[0],
+                            match_groups(records, self.c.ring_groups, self.c.ring_mode, rings=True)[0]]) is True:
+                    eligible_neighbours.append(row)
+            eng._report(self.progress, 'Verifying nearby systems', stage='最近有人星系核验',
+                        done=index, work_total=len(accepted))
+            neighbours = _neighbours_batch(eligible_neighbours, self.c, self.stop)
+        return block_end, bodies, neighbours
+
+    def _verify_candidates(self, accepted):
+        import copy
+        bodies = {}
+        self.verified = self.scanned - len(accepted)
+        if self.resume is not None:
+            self.resume['display_unknown'] = self.unknown
+        block_end, neighbours = 0, {}
+        for index, system in enumerate(accepted):
+            self.verified = self.scanned - len(accepted) + index
+            eng._report(self.progress, f'Checking candidate {index + 1}/{len(accepted)}',
+                        stage='本页候选核查', done=index, work_total=len(accepted))
+            check_stop(self.stop)
+            if index >= block_end:
+                block_end, bodies, neighbours = self._load_block(accepted, index)
+            records = bodies.get(system['name'].casefold(), [])
+            annotate_relationships(records)
+            body_hit, body_names = match_groups(records, self.c.body_groups, self.c.body_mode)
+            ring_hit, ring_names = match_groups(records, self.c.ring_groups, self.c.ring_mode, rings=True)
+            hit = combine([body_hit, ring_hit])
+            if hit is None:
+                self.unknown += 1
+            if hit is not True:
+                continue
+            neighbour, population, distance = '', None, None
+            neighbour_evidence = {}
+            if self.c.populated_radius is not None or self.c.populated_min_distance is not None:
+                if self.resume is not None:
+                    self.resume['display_unknown'] = self.unknown
+                result = neighbours[system['name'].casefold()]
+                if isinstance(result, Exception):
+                    raise result
+                (hit, neighbour, population, distance), neighbour_evidence = result
+                if hit is None:
+                    self.unknown += 1
+                if hit is not True:
+                    continue
+                if self.c.populated_min_distance is not None and distance < self.c.populated_min_distance:
+                    continue
+            # System summaries already contain per-body scan values: no extra network
+            # requests just to display prices. Reuse full records if fetched for groups.
+            prices, prices_complete = top_scan_planets(
+                bodies.get(system['name'].casefold(), system.get('bodies')),
+                system.get('body_count'))
+            row = dict(system, _top_scan_planets=prices, _top_scan_complete=prices_complete,
+                       _body_matches=body_names, _ring_matches=ring_names,
+                       _relations='; '.join(f"{b['name']}: {b['_relations']}" for b in records if b.get('_relations')),
+                        _neighbour=neighbour, _neighbour_population=population,
+                        _neighbour_pad=neighbour_evidence.get('pad', '情况未知') if neighbour else '',
+                       _neighbour_distance=distance)
+            row_ident = row.get('id64', row['name'].casefold())
+            if row_ident not in self.emitted:
+                self.rows.append(row)
+                self.emitted.add(row_ident)
+                if self.on_results is not None:
+                    self.on_results([copy.deepcopy(row)])
+            self.verified = self.scanned - len(accepted) + index + 1
+            if len(self.rows) >= self.c.want:
                 break
-            verified = scanned
-            eng._report(progress, f'Page {page + 1}; scanned {scanned}; matches {len(rows)}',
-                        scanned=scanned, total=total)
-            if candidates and not added:
-                reason = 'Repeated system page; results are incomplete.'
-                break
-            if len(candidates) < 500:
-                complete = True
-                reason = 'All supplied candidate pages fetched.'
-                break
-            if resume is not None:
-                resume.pop('batch', None)
-    except InterruptedError as exc:
-        reason = str(exc)
-    eng._report(progress, reason, stage='本页候选核查', done=verified, work_total=total if 0 < total < 10000 else None)
-    return dict(scanned=scanned, total=total, complete=complete, unknown=unknown,
-                reason=reason, value_field=c.value_field), rows

@@ -551,327 +551,391 @@ def search(criteria, *, page=None, page_loader=fetch_page, details_loader=system
         if on_results is not None and rows:
             on_results(deepcopy(rows))
         return info, rows
-    started = time.monotonic()
-    reporter = ProgressReporter(progress)
-    timings = {}
-    worker_count = max(1, min(4, workers if workers is not None else (4 if details_loader is system_details else 1)))
-    if stop is not None and stop.is_set():
-        return {'complete': False, 'scanned': 0, 'errors': [], 'mode': 'stopped', 'notes': [NOTE]}, []
-    if page is not None and equal(page['reference'], criteria.reference):
-        # Imported distances already refer to this exact name; no coordinate lookup
-        # is needed. Site-only imported searches can therefore work offline.
-        reference = page['reference']
-    else:
-        reporter.emit('解析参考星系…', True)
-        reference, _, _ = resolver(criteria.reference)
-    if stop is not None and stop.is_set():
-        return {'complete': False, 'scanned': 0, 'errors': [], 'mode': 'stopped', 'notes': [NOTE]}, []
-    timings['resolve'] = time.monotonic() - started
-    stage = time.monotonic()
-    reporter.emit('获取配对与地点数据（优先有效缓存）…', True)
-    if page is None:
-        page = page_loader(criteria, reference, refresh=refresh) if page_loader is fetch_page else page_loader(criteria, reference)
-    timings['dataset'] = time.monotonic() - stage
-    if not equal(page['reference'], reference):
-        raise ValueError('Imported page reference differs from the selected reference system.')
-    required = GLOBAL_RADIUS if criteria.radius == 0 else criteria.radius
-    if page['radius'] < required:
-        raise ValueError('PvE page covers a smaller radius. Import/query a larger page; do not infer no RES matches.')
-    info = dict(reference=reference, radius=criteria.radius, complete=True, scanned=0,
-                errors=[], mode='RES', notes=[NOTE], candidates=len(page['rows']),
-                timings=timings, dataset_cache=page.get('cache', []), controller_cache=[], power_cache=[],
-                diagnostics=dict(catalogue_pairs=len(page['rows']), radius_rejected=0, no_site=0,
-                                 controller_rejected=0, power_rejected=0, other_filters_rejected=0, unknown_sites=0))
-    cache, seen, res, cnb, unknown = {}, set(), [], [], []
-    diagnostics = info['diagnostics']
-    station_filter = bool(criteria.source_pad or criteria.source_station_max_ls is not None)
-    needs_source = bool(station_filter or criteria.source_faction or criteria.source_controller or
-                        criteria.min_factions or criteria.min_federation or criteria.min_empire or
-                        criteria.power and criteria.power_scope in ('source', 'both'))
-    needs_target = bool(criteria.target_controller or criteria.power and criteria.power_scope in ('target', 'both'))
-    stage = time.monotonic()
-    controller_maps = {}
-    power_maps = {}
-    requested_power = criteria.power
-    bulk = controller_loader or (controller_systems if details_loader is system_details else None)
-    if bulk:
-        for side, faction in (('source', criteria.source_controller), ('target', criteria.target_controller)):
-            if faction:
-                if stop is not None and stop.is_set():
-                    info['complete'] = False
-                    break
-                reporter.emit('按控制派系批量预筛选：' + faction, True)
-                try:
-                    mapping = bulk(faction, refresh=refresh, stop=stop) if bulk is controller_systems else bulk(faction)
-                except _Cancelled:
-                    info['complete'] = False
-                    break
-                if bulk is controller_systems:
-                    info['controller_cache'].append(_controller_metadata[faction.casefold()].copy())
-                controller_maps[side] = mapping
-                cache.update(mapping)
-                diagnostics[side + '_controller_systems'] = len(mapping)
-                diagnostics[side + '_catalogue_overlap'] = sum(row[side].casefold() in mapping for row in page['rows'])
-                if side == 'source':
-                    covered = {row['source'].casefold() for row in page['rows']}
-                    diagnostics['controlled_sources_not_in_catalogue'] = sum(key not in covered for key in mapping)
-    power_bulk = power_loader or (power_systems if details_loader is system_details else None)
-    if criteria.power and power_bulk and (stop is None or not stop.is_set()):
-        reporter.emit('按控制 Power 批量预筛选：' + criteria.power, True)
-        try:
-            mapping = (power_bulk(criteria.power, refresh=refresh, stop=stop, progress=reporter.emit)
-                       if power_bulk is power_systems else power_bulk(criteria.power))
-        except _Cancelled:
-            info['complete'] = False
+    return _MissionSearch(
+        criteria, page, page_loader, details_loader, resolver, stop, progress, refresh,
+        workers, controller_loader, power_loader, ring_loader, include_cnb_candidates, on_results,
+    ).run()
+
+
+class _MissionSearch:
+    """One mission query, including its detail cache, evidence and streaming state."""
+
+    def __init__(self, criteria, page, page_loader, details_loader, resolver, stop, progress, refresh,
+                 workers, controller_loader, power_loader, ring_loader, include_cnb_candidates, on_results):
+        self.criteria = criteria
+        self.page = page
+        self.page_loader = page_loader
+        self.details_loader = details_loader
+        self.resolver = resolver
+        self.stop = stop
+        self.progress = progress
+        self.refresh = refresh
+        self.workers = workers
+        self.controller_loader = controller_loader
+        self.power_loader = power_loader
+        self.ring_loader = ring_loader
+        self.include_cnb_candidates = include_cnb_candidates
+        self.on_results = on_results
+
+    def run(self):
+        if not self._prepare():
+            return {'complete': False, 'scanned': 0, 'errors': [], 'mode': 'stopped', 'notes': [NOTE]}, []
+        stage = time.monotonic()
+        self._load_filters()
+        self._select_candidates()
+        self.timings['prefilter'] = time.monotonic() - stage
+        self._scan()
+        self._verify_rings()
+        return self._finish()
+
+    def _prepare(self):
+        self.started = time.monotonic()
+        self.reporter = ProgressReporter(self.progress)
+        self.timings = {}
+        default_workers = 4 if self.details_loader is system_details else 1
+        self.worker_count = max(1, min(4, self.workers if self.workers is not None else default_workers))
+        if self.stop is not None and self.stop.is_set():
+            return False
+        if self.page is not None and equal(self.page['reference'], self.criteria.reference):
+            # Imported distances already refer to this exact name; no coordinate lookup
+            # is needed. Site-only imported searches can therefore work offline.
+            reference = self.page['reference']
         else:
-            if power_bulk is power_systems:
-                metadata = _power_metadata[criteria.power.casefold()].copy()
-                info['power_cache'].append(metadata)
-                requested_power = metadata['power']
-            cache.update(mapping)
-            diagnostics['power_controlled_systems'] = len(mapping)
-            for side in ('source', 'target'):
-                if criteria.power_scope in (side, 'both'):
-                    power_maps[side] = mapping
-                    diagnostics[side + '_power_catalogue_overlap'] = sum(row[side].casefold() in mapping for row in page['rows'])
-    candidates = []
-    for original in page['rows']:
-        key = (original['source'].casefold(), original['target'].casefold())
-        if key in seen:
-            continue
-        seen.add(key)
-        if criteria.radius > 0 and original['distance'] > criteria.radius:
-            diagnostics['radius_rejected'] += 1
-            continue
-        if any(original[side].casefold() not in mapping for side, mapping in controller_maps.items()):
-            diagnostics['controller_rejected'] += 1
-            continue
-        if any(original[side].casefold() not in mapping for side, mapping in power_maps.items()):
-            diagnostics['power_rejected'] += 1
-            continue
-        kind = site_kind(original)
-        if kind == 'none' or kind == 'cnb' and not criteria.cnb_fallback:
-            diagnostics['no_site'] += 1
-            continue
-        candidates.append(original)
-    timings['prefilter'] = time.monotonic() - stage
-    diagnostics['details_candidates'] = len(candidates)
-    if station_filter:
-        # Old cached bulk records contain only BGS fields. Upgrade only matching
-        # sources, never mistake omitted station data for an empty station list.
-        for row in candidates:
-            key = row['source'].casefold()
-            if key in cache and ('stations' not in cache[key] or details_loader is system_details and cache[key].get('station_schema') != 2):
-                del cache[key]
+            self.reporter.emit('解析参考星系…', True)
+            reference, _, _ = self.resolver(self.criteria.reference)
+        if self.stop is not None and self.stop.is_set():
+            return False
+        self.timings['resolve'] = time.monotonic() - self.started
+        stage = time.monotonic()
+        self.reporter.emit('获取配对与地点数据（优先有效缓存）…', True)
+        if self.page is None:
+            options = {'refresh': self.refresh} if self.page_loader is fetch_page else {}
+            self.page = self.page_loader(self.criteria, reference, **options)
+        self.timings['dataset'] = time.monotonic() - stage
+        if not equal(self.page['reference'], reference):
+            raise ValueError('Imported page reference differs from the selected reference system.')
+        required = GLOBAL_RADIUS if self.criteria.radius == 0 else self.criteria.radius
+        if self.page['radius'] < required:
+            raise ValueError('PvE page covers a smaller radius. Import/query a larger page; do not infer no RES matches.')
+        self.info = dict(reference=reference, radius=self.criteria.radius, complete=True, scanned=0,
+                    errors=[], mode='RES', notes=[NOTE], candidates=len(self.page['rows']),
+                    timings=self.timings, dataset_cache=self.page.get('cache', []), controller_cache=[], power_cache=[],
+                    diagnostics=dict(catalogue_pairs=len(self.page['rows']), radius_rejected=0, no_site=0,
+                                     controller_rejected=0, power_rejected=0, other_filters_rejected=0, unknown_sites=0))
+        self.cache = {}
+        self.res, self.cnb, self.unknown = [], [], []
+        self.diagnostics = self.info['diagnostics']
+        self.station_filter = bool(self.criteria.source_pad or self.criteria.source_station_max_ls is not None)
+        self.needs_source = bool(self.station_filter or self.criteria.source_faction or self.criteria.source_controller or
+                            self.criteria.min_factions or self.criteria.min_federation or self.criteria.min_empire or
+                            self.criteria.power and self.criteria.power_scope in ('source', 'both'))
+        self.needs_target = bool(self.criteria.target_controller or self.criteria.power and self.criteria.power_scope in ('target', 'both'))
+        return True
 
-    timings['details'] = 0.0
-    info['detail_requests'] = 0
+    def _load_filters(self):
+        self.controller_maps = {}
+        self.power_maps = {}
+        self.requested_power = self.criteria.power
+        bulk = self.controller_loader or (controller_systems if self.details_loader is system_details else None)
+        if bulk:
+            for side, faction in (('source', self.criteria.source_controller), ('target', self.criteria.target_controller)):
+                if faction:
+                    if self.stop is not None and self.stop.is_set():
+                        self.info['complete'] = False
+                        break
+                    self.reporter.emit('按控制派系批量预筛选：' + faction, True)
+                    try:
+                        mapping = bulk(faction, refresh=self.refresh, stop=self.stop) if bulk is controller_systems else bulk(faction)
+                    except _Cancelled:
+                        self.info['complete'] = False
+                        break
+                    if bulk is controller_systems:
+                        self.info['controller_cache'].append(_controller_metadata[faction.casefold()].copy())
+                    self.controller_maps[side] = mapping
+                    self.cache.update(mapping)
+                    self.diagnostics[side + '_controller_systems'] = len(mapping)
+                    self.diagnostics[side + '_catalogue_overlap'] = sum(row[side].casefold() in mapping for row in self.page['rows'])
+                    if side == 'source':
+                        covered = {row['source'].casefold() for row in self.page['rows']}
+                        self.diagnostics['controlled_sources_not_in_catalogue'] = sum(key not in covered for key in mapping)
+        power_bulk = self.power_loader or (power_systems if self.details_loader is system_details else None)
+        if self.criteria.power and power_bulk and (self.stop is None or not self.stop.is_set()):
+            self.reporter.emit('按控制 Power 批量预筛选：' + self.criteria.power, True)
+            try:
+                mapping = (power_bulk(self.criteria.power, refresh=self.refresh, stop=self.stop, progress=self.reporter.emit)
+                           if power_bulk is power_systems else power_bulk(self.criteria.power))
+            except _Cancelled:
+                self.info['complete'] = False
+            else:
+                if power_bulk is power_systems:
+                    metadata = _power_metadata[self.criteria.power.casefold()].copy()
+                    self.info['power_cache'].append(metadata)
+                    self.requested_power = metadata['power']
+                self.cache.update(mapping)
+                self.diagnostics['power_controlled_systems'] = len(mapping)
+                for side in ('source', 'target'):
+                    if self.criteria.power_scope in (side, 'both'):
+                        self.power_maps[side] = mapping
+                        self.diagnostics[side + '_power_catalogue_overlap'] = sum(row[side].casefold() in mapping for row in self.page['rows'])
 
-    def load(name):
-        return (system_details(name, refresh=refresh, require_stations=station_filter)
-                if details_loader is system_details else details_loader(name))
+    def _select_candidates(self):
+        seen = set()
+        self.candidates = []
+        for original in self.page['rows']:
+            key = (original['source'].casefold(), original['target'].casefold())
+            if key in seen:
+                continue
+            seen.add(key)
+            if self.criteria.radius > 0 and original['distance'] > self.criteria.radius:
+                self.diagnostics['radius_rejected'] += 1
+                continue
+            if any(original[side].casefold() not in mapping for side, mapping in self.controller_maps.items()):
+                self.diagnostics['controller_rejected'] += 1
+                continue
+            if any(original[side].casefold() not in mapping for side, mapping in self.power_maps.items()):
+                self.diagnostics['power_rejected'] += 1
+                continue
+            kind = site_kind(original)
+            if kind == 'none' or kind == 'cnb' and not self.criteria.cnb_fallback:
+                self.diagnostics['no_site'] += 1
+                continue
+            self.candidates.append(original)
+        self.diagnostics['details_candidates'] = len(self.candidates)
+        if self.station_filter:
+            # Old cached bulk records contain only BGS fields. Upgrade only matching
+            # sources, never mistake omitted station data for an empty station list.
+            for row in self.candidates:
+                key = row['source'].casefold()
+                if key in self.cache and ('stations' not in self.cache[key] or self.details_loader is system_details and self.cache[key].get('station_schema') != 2):
+                    del self.cache[key]
 
-    def prefetch(names, pool):
+        self.timings['details'] = 0.0
+        self.info['detail_requests'] = 0
+
+    def load(self, name):
+        return (system_details(name, refresh=self.refresh, require_stations=self.station_filter)
+                if self.details_loader is system_details else self.details_loader(name))
+
+    def prefetch(self, names, pool):
         """Only a small current batch, deduplicated against this query's cache."""
-        unique = {name.casefold(): name for name in names if name.casefold() not in cache}
-        if not unique or stop is not None and stop.is_set():
+        unique = {name.casefold(): name for name in names if name.casefold() not in self.cache}
+        if not unique or self.stop is not None and self.stop.is_set():
             return
         started_details = time.monotonic()
         pending = {}
         iterator = iter(unique.items())
         try:
             def submit_next():
-                if stop is not None and stop.is_set():
+                if self.stop is not None and self.stop.is_set():
                     return
                 item = next(iterator, None)
                 if item is not None:
                     key, name = item
-                    pending[pool.submit(load, name)] = key
-                    info['detail_requests'] += 1
-            for _ in range(worker_count):
+                    pending[pool.submit(self.load, name)] = key
+                    self.info['detail_requests'] += 1
+            for _ in range(self.worker_count):
                 submit_next()
-            while pending and (stop is None or not stop.is_set()):
+            while pending and (self.stop is None or not self.stop.is_set()):
                 ready, _ = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
                 for future in ready:
                     key = pending.pop(future)
                     try:
-                        cache[key] = future.result()
+                        self.cache[key] = future.result()
                     except Exception as exc:
-                        cache[key] = exc
-                    reporter.emit(f"查询派系详情：{info['detail_requests']} 个星系")
+                        self.cache[key] = exc
+                    self.reporter.emit(f"查询派系详情：{self.info['detail_requests']} 个星系")
                     submit_next()
         finally:
             for future in pending:
                 future.cancel()
-            timings['details'] += time.monotonic() - started_details
+            self.timings['details'] += time.monotonic() - started_details
 
-    def details(name):
-        if stop is not None and stop.is_set():
+    def details(self, name):
+        if self.stop is not None and self.stop.is_set():
             raise _Cancelled()
         key = name.casefold()
-        if key not in cache:
+        if key not in self.cache:
             started_details = time.monotonic()
-            info['detail_requests'] += 1
+            self.info['detail_requests'] += 1
             try:
-                cache[key] = load(name)
+                self.cache[key] = self.load(name)
             except Exception as exc:
-                cache[key] = exc
+                self.cache[key] = exc
             finally:
-                timings['details'] += time.monotonic() - started_details
-        if isinstance(cache[key], Exception):
-            raise cache[key]
-        return cache[key]
+                self.timings['details'] += time.monotonic() - started_details
+        if isinstance(self.cache[key], Exception):
+            raise self.cache[key]
+        return self.cache[key]
 
-    def rejected(reason):
-        diagnostics['other_filters_rejected'] += 1
-        diagnostics[reason] = diagnostics.get(reason, 0) + 1
+    def rejected(self, reason):
+        self.diagnostics['other_filters_rejected'] += 1
+        self.diagnostics[reason] = self.diagnostics.get(reason, 0) + 1
 
-    def source_matches(row):
-        if needs_source:
-            source = details(row['source'])
+    def source_matches(self, row):
+        if self.needs_source:
+            source = self.details(row['source'])
             row.update(source_controller=source.get('controlling_minor_faction', ''),
                        source_power=source.get('controlling_power', ''), source_updated=source.get('updated_at', ''))
-            if criteria.source_faction:
+            if self.criteria.source_faction:
                 presences = source.get('minor_faction_presences')
                 if not isinstance(presences, list):
                     raise ValueError('Source faction presence data missing.')
-                if not any(equal(f.get('name'), criteria.source_faction) for f in presences if isinstance(f, dict)):
-                    rejected('source_presence_rejected')
+                if not any(equal(f.get('name'), self.criteria.source_faction) for f in presences if isinstance(f, dict)):
+                    self.rejected('source_presence_rejected')
                     return False
-            if criteria.source_controller:
+            if self.criteria.source_controller:
                 if not row['source_controller']:
                     raise ValueError('Source controlling faction unknown.')
-                if not equal(row['source_controller'], criteria.source_controller):
-                    rejected('source_controller_rejected')
+                if not equal(row['source_controller'], self.criteria.source_controller):
+                    self.rejected('source_controller_rejected')
                     return False
-            if criteria.min_factions or criteria.min_federation or criteria.min_empire:
+            if self.criteria.min_factions or self.criteria.min_federation or self.criteria.min_empire:
                 eligible = eligible_factions(source)
                 row.update(factions=len(eligible),
                            federation=sum(equal(f['allegiance'], 'Federation') for f in eligible),
                            empire=sum(equal(f['allegiance'], 'Empire') for f in eligible), count_source='Spansh estimate')
-            if criteria.power and criteria.power_scope in ('source', 'both'):
+            if self.criteria.power and self.criteria.power_scope in ('source', 'both'):
                 if 'controlling_power' not in source:
                     raise ValueError('Source controlling Power data missing.')
-                if not equal(row['source_power'], requested_power):
-                    rejected('source_power_rejected')
+                if not equal(row['source_power'], self.requested_power):
+                    self.rejected('source_power_rejected')
                     return False
-            if station_filter:
-                station = pve_access.station_match(source, criteria.source_pad, criteria.source_station_max_ls)
+            if self.station_filter:
+                station = pve_access.station_match(source, self.criteria.source_pad, self.criteria.source_station_max_ls)
                 if station is None:
-                    rejected('source_station_rejected')
+                    self.rejected('source_station_rejected')
                     return False
                 row.update(station)
-        if (row['factions'] < criteria.min_factions or row['federation'] < criteria.min_federation
-                or row['empire'] < criteria.min_empire):
-            rejected('faction_minima_rejected')
+        if (row['factions'] < self.criteria.min_factions or row['federation'] < self.criteria.min_federation
+                or row['empire'] < self.criteria.min_empire):
+            self.rejected('faction_minima_rejected')
             return False
         return True
 
-    def source_survivors():
+    def source_survivors(self):
         # Unlimited radius still visits every candidate; the bound is on work
         # in flight, never on catalogue coverage. Serial callers retain lazy I/O.
-        batch_size = worker_count * 2 if worker_count > 1 else 1
-        diagnostics['detail_batch_size'] = batch_size
-        with ThreadPoolExecutor(max_workers=worker_count) as pool:
-            for start in range(0, len(candidates), batch_size):
-                if stop is not None and stop.is_set():
+        batch_size = self.worker_count * 2 if self.worker_count > 1 else 1
+        self.diagnostics['detail_batch_size'] = batch_size
+        with ThreadPoolExecutor(max_workers=self.worker_count) as pool:
+            for start in range(0, len(self.candidates), batch_size):
+                if self.stop is not None and self.stop.is_set():
                     return
-                batch = candidates[start:start + batch_size]
-                if needs_source and worker_count > 1:
-                    prefetch((row['source'] for row in batch), pool)
+                batch = self.candidates[start:start + batch_size]
+                if self.needs_source and self.worker_count > 1:
+                    self.prefetch((row['source'] for row in batch), pool)
                 survivors = []
                 for original in batch:
-                    if stop is not None and stop.is_set():
+                    if self.stop is not None and self.stop.is_set():
                         return
-                    info['scanned'] += 1
-                    reporter.emit(f"Checking {info['scanned']}/{len(candidates)}: {original['source']} → {original['target']}")
-                    if stop is not None and stop.is_set():
+                    self.info['scanned'] += 1
+                    self.reporter.emit(f"Checking {self.info['scanned']}/{len(self.candidates)}: {original['source']} → {original['target']}")
+                    if self.stop is not None and self.stop.is_set():
                         return
                     row = dict(original)
                     try:
-                        if source_matches(row):
+                        if self.source_matches(row):
                             survivors.append(row)
                     except _Cancelled:
-                        info['complete'] = False
+                        self.info['complete'] = False
                         return
                     except Exception as exc:
-                        info['complete'] = False
-                        info['errors'].append(f"{row['source']} → {row['target']}: {exc}")
-                if needs_target and worker_count > 1:
-                    prefetch((row['target'] for row in survivors), pool)
+                        self.info['complete'] = False
+                        self.info['errors'].append(f"{row['source']} → {row['target']}: {exc}")
+                if self.needs_target and self.worker_count > 1:
+                    self.prefetch((row['target'] for row in survivors), pool)
                 yield from survivors
 
-    emitted = set()
-    def emit(rows):
-        if on_results is None:
+    def emit(self, rows):
+        if self.on_results is None:
             return
         batch = []
         for row in rows:
             key = (row['source'].casefold(), row['target'].casefold())
-            if key not in emitted:
-                emitted.add(key)
+            if key not in self.emitted:
+                self.emitted.add(key)
                 batch.append(deepcopy(row))
         if batch:
-            on_results(batch)
+            self.on_results(batch)
 
-    stage = time.monotonic()
-    reporter.emit(f'本地复核：{len(candidates)} 条候选…', True)
-    with closing(source_survivors()) as survivors:
-        for row in survivors:
-            if stop is not None and stop.is_set():
-                info['complete'] = False
-                info['notes'].append('Stopped; CNB fallback suppressed because RES absence is unconfirmed.')
-                break
-            try:
-                if needs_target:
-                    target = details(row['target'])
-                    row.update(target_controller=target.get('controlling_minor_faction', ''),
-                               target_power=target.get('controlling_power', ''), target_updated=target.get('updated_at', ''))
-                    if criteria.target_controller:
-                        if not row['target_controller']:
-                            raise ValueError('Target controlling faction unknown.')
-                        if not equal(row['target_controller'], criteria.target_controller):
-                            rejected('target_controller_rejected')
-                            continue
-                    if criteria.power and criteria.power_scope in ('target', 'both'):
-                        if 'controlling_power' not in target:
-                            raise ValueError('Target controlling Power data missing.')
-                        if not equal(row['target_power'], requested_power):
-                            rejected('target_power_rejected')
-                            continue
-            except _Cancelled:
-                info['complete'] = False
-                break
-            except Exception as exc:
-                info['complete'] = False
-                info['errors'].append(f"{row['source']} → {row['target']}: {exc}")
-                continue
-            kind = site_kind(row)
-            row['site'] = ('RES Low' if 'low' in row['res_types'] else 'RES') if kind == 'res' else {
-                'rings': 'RES（星环推定）', 'cnb': 'CNB', 'unknown': '情况未知'}[kind]
-            row['site_evidence'] = kind
-            (res if kind in ('res', 'rings') else cnb if kind == 'cnb' else unknown).append(row)
-            if kind in ('res', 'rings') and criteria.target_ring_max_ls is None:
-                emit([row])
-    if stop is not None and stop.is_set():
-        info['complete'] = False
-        info['notes'].append('Stopped; partial results only, no CNB fallback.')
-    timings['scan'] = max(0.0, time.monotonic() - stage - timings['details'])
-    stage = time.monotonic()
-    # Unknown EDTools sites are checked even without an arrival-distance limit.
-    # Do not infer absence from failed requests, empty system coverage or bad data.
-    if criteria.target_ring_max_ls is None and unknown and (stop is None or not stop.is_set()):
-        reporter.emit('用 Spansh 复核未知目标星环…', True)
+    def _scan(self):
+        self.emitted = set()
+        stage = time.monotonic()
+        self.reporter.emit(f'本地复核：{len(self.candidates)} 条候选…', True)
+        with closing(self.source_survivors()) as survivors:
+            for row in survivors:
+                if self.stop is not None and self.stop.is_set():
+                    self.info['complete'] = False
+                    self.info['notes'].append('Stopped; CNB fallback suppressed because RES absence is unconfirmed.')
+                    break
+                try:
+                    if self.needs_target:
+                        target = self.details(row['target'])
+                        row.update(target_controller=target.get('controlling_minor_faction', ''),
+                                   target_power=target.get('controlling_power', ''), target_updated=target.get('updated_at', ''))
+                        if self.criteria.target_controller:
+                            if not row['target_controller']:
+                                raise ValueError('Target controlling faction unknown.')
+                            if not equal(row['target_controller'], self.criteria.target_controller):
+                                self.rejected('target_controller_rejected')
+                                continue
+                        if self.criteria.power and self.criteria.power_scope in ('target', 'both'):
+                            if 'controlling_power' not in target:
+                                raise ValueError('Target controlling Power data missing.')
+                            if not equal(row['target_power'], self.requested_power):
+                                self.rejected('target_power_rejected')
+                                continue
+                except _Cancelled:
+                    self.info['complete'] = False
+                    break
+                except Exception as exc:
+                    self.info['complete'] = False
+                    self.info['errors'].append(f"{row['source']} → {row['target']}: {exc}")
+                    continue
+                kind = site_kind(row)
+                row['site'] = ('RES Low' if 'low' in row['res_types'] else 'RES') if kind == 'res' else {
+                    'rings': 'RES（星环推定）', 'cnb': 'CNB', 'unknown': '情况未知'}[kind]
+                row['site_evidence'] = kind
+                (self.res if kind in ('res', 'rings') else self.cnb if kind == 'cnb' else self.unknown).append(row)
+                if kind in ('res', 'rings') and self.criteria.target_ring_max_ls is None:
+                    self.emit([row])
+        if self.stop is not None and self.stop.is_set():
+            self.info['complete'] = False
+            self.info['notes'].append('Stopped; partial results only, no CNB fallback.')
+        self.timings['scan'] = max(0.0, time.monotonic() - stage - self.timings['details'])
+
+    def _verify_rings(self):
+        stage = time.monotonic()
+        stopped = self.stop is not None and self.stop.is_set()
+        if self.criteria.target_ring_max_ls is None:
+            if self.unknown and not stopped:
+                self._resolve_unknown_sites()
+        elif stopped:
+            self.res, self.unknown, self.cnb = [], [], []
+            self.info['complete'] = False
+        else:
+            self._filter_ring_distance()
+        self.timings['rings'] = time.monotonic() - stage
+
+    def _ring_data(self, rows):
+        names = [row['target'] for row in rows]
+        if self.ring_loader is not None:
+            return self.ring_loader(names)
+        return pve_access.ring_distances(names, refresh=self.refresh, stop=self.stop,
+                                         progress=self.reporter.emit)
+
+    def _resolve_unknown_sites(self):
+        # Unknown EDTools sites are checked even without an arrival-distance limit.
+        # Do not infer absence from failed requests, empty system coverage or bad data.
+        self.reporter.emit('用 Spansh 复核未知目标星环…', True)
         try:
-            ring_data = (pve_access.ring_distances([row['target'] for row in unknown], refresh=refresh,
-                         stop=stop, progress=reporter.emit) if ring_loader is None else
-                         ring_loader([row['target'] for row in unknown]))
+            ring_data = self._ring_data(self.unknown)
         except Exception as exc:
-            info['complete'] = False
-            info['errors'].append('Spansh ring verification: ' + str(exc))
+            self.info['complete'] = False
+            self.info['errors'].append('Spansh ring verification: ' + str(exc))
             ring_data = {}
         remaining = []
-        for row in unknown:
+        for row in self.unknown:
             record = ring_data.get(row['target'].casefold(), {})
             distance = pve_access.arrival(record.get('distance'))
             if record.get('has_rings') is True or distance is not None:
@@ -880,65 +944,63 @@ def search(criteria, *, page=None, page_loader=fetch_page, details_loader=system
                            site_record=row.get('site_record', '') + '; Spansh: rings found')
                 if distance is not None:
                     row['target_ring_ls'] = distance
-                res.append(row)
+                self.res.append(row)
             elif record.get('seen') and not record.get('uncertain'):
-                rejected('target_no_rings')
+                self.rejected('target_no_rings')
             else:
                 remaining.append(row)
-        unknown = remaining
-    if criteria.target_ring_max_ls is not None and stop is not None and stop.is_set():
-        res, unknown, cnb = [], [], []
-        info['complete'] = False
-    if criteria.target_ring_max_ls is not None and (stop is None or not stop.is_set()):
-        matched = res + unknown + cnb
-        if matched:
-            reporter.emit('查询目标星环距离…', True)
-            try:
-                ring_data = (pve_access.ring_distances([row['target'] for row in matched], refresh=refresh,
-                             stop=stop, progress=reporter.emit) if ring_loader is None else
-                             ring_loader([row['target'] for row in matched]))
-            except InterruptedError:
-                info['complete'] = False
-                ring_data = {}
-            # Network/schema errors propagate; they must not produce an empty
-            # "complete" query or incorrectly permit CNB fallback.
-            res, unknown, cnb = [], [], []
-            for row in matched:
-                record = ring_data.get(row['target'].casefold(), {})
-                distance = pve_access.arrival(record.get('distance'))
-                if distance is not None and distance <= criteria.target_ring_max_ls:
-                    row.update(target_ring_ls=distance, target_ring_body=record.get('body', ''))
-                    if row['site_evidence'] not in ('res', 'rings'):
-                        row.update(site='RES（星环推定）', site_evidence='rings')
-                    res.append(row)
-                elif not record.get('seen') or record.get('uncertain'):
-                    info['complete'] = False
-                    info['errors'].append(row['target'] + ': Ring arrival distance unknown; cannot confirm this filter.')
-                else:
-                    rejected('target_ring_rejected')
-    timings['rings'] = time.monotonic() - stage
-    if stop is not None and stop.is_set():
-        info['complete'] = False
-    result = res + unknown
-    if unknown:
-        info['mode'] = 'RES + Unknown' if res else 'Unknown'
-    if not res and not unknown and criteria.cnb_fallback and info['complete']:
-        result, info['mode'] = cnb, 'CNB'
-    elif not res and not info['complete']:
-        info['notes'].append('Data incomplete; CNB fallback suppressed, no confirmed absence of RES matches.')
-    if unknown:
-        info['notes'].append('Unknown site data is shown, not treated as confirmed RES absence; CNB fallback suppressed if no RES matches.')
-    if include_cnb_candidates:
-        result = res + unknown + cnb
-    diagnostics['unknown_sites'] = len(unknown)
-    diagnostics['data_errors'] = len(info['errors'])
-    info['notes'].append('Coverage/filter diagnostics: ' + json.dumps(diagnostics, ensure_ascii=False))
-    info['confirmed_res'] = sum(row['site_evidence'] == 'res' for row in res)
-    info['inferred_res'] = sum(row['site_evidence'] == 'rings' for row in res)
-    timings['total'] = time.monotonic() - started
-    result.sort(key=lambda r: (2 if r['site_evidence'] == 'unknown' else 0 if criteria.prefer_low and r['site'] == 'RES Low' else 1,
-                               r['distance'], r['source'].casefold(), r['target'].casefold()))
-    info['hits'] = len(result)
-    emit(result)
-    reporter.emit(f"检索完成：{len(result)} 条结果；耗时 {timings['total']:.2f} 秒", True)
-    return info, result
+        self.unknown = remaining
+
+    def _filter_ring_distance(self):
+        matched = self.res + self.unknown + self.cnb
+        if not matched:
+            return
+        self.reporter.emit('查询目标星环距离…', True)
+        try:
+            ring_data = self._ring_data(matched)
+        except InterruptedError:
+            self.info['complete'] = False
+            ring_data = {}
+        # Network/schema errors propagate; they must not produce an empty
+        # "complete" query or incorrectly permit CNB fallback.
+        self.res, self.unknown, self.cnb = [], [], []
+        for row in matched:
+            record = ring_data.get(row['target'].casefold(), {})
+            distance = pve_access.arrival(record.get('distance'))
+            if distance is not None and distance <= self.criteria.target_ring_max_ls:
+                row.update(target_ring_ls=distance, target_ring_body=record.get('body', ''))
+                if row['site_evidence'] not in ('res', 'rings'):
+                    row.update(site='RES（星环推定）', site_evidence='rings')
+                self.res.append(row)
+            elif not record.get('seen') or record.get('uncertain'):
+                self.info['complete'] = False
+                self.info['errors'].append(row['target'] + ': Ring arrival distance unknown; cannot confirm this filter.')
+            else:
+                self.rejected('target_ring_rejected')
+
+    def _finish(self):
+        if self.stop is not None and self.stop.is_set():
+            self.info['complete'] = False
+        result = self.res + self.unknown
+        if self.unknown:
+            self.info['mode'] = 'RES + Unknown' if self.res else 'Unknown'
+        if not self.res and not self.unknown and self.criteria.cnb_fallback and self.info['complete']:
+            result, self.info['mode'] = self.cnb, 'CNB'
+        elif not self.res and not self.info['complete']:
+            self.info['notes'].append('Data incomplete; CNB fallback suppressed, no confirmed absence of RES matches.')
+        if self.unknown:
+            self.info['notes'].append('Unknown site data is shown, not treated as confirmed RES absence; CNB fallback suppressed if no RES matches.')
+        if self.include_cnb_candidates:
+            result = self.res + self.unknown + self.cnb
+        self.diagnostics['unknown_sites'] = len(self.unknown)
+        self.diagnostics['data_errors'] = len(self.info['errors'])
+        self.info['notes'].append('Coverage/filter diagnostics: ' + json.dumps(self.diagnostics, ensure_ascii=False))
+        self.info['confirmed_res'] = sum(row['site_evidence'] == 'res' for row in self.res)
+        self.info['inferred_res'] = sum(row['site_evidence'] == 'rings' for row in self.res)
+        self.timings['total'] = time.monotonic() - self.started
+        result.sort(key=lambda r: (2 if r['site_evidence'] == 'unknown' else 0 if self.criteria.prefer_low and r['site'] == 'RES Low' else 1,
+                                   r['distance'], r['source'].casefold(), r['target'].casefold()))
+        self.info['hits'] = len(result)
+        self.emit(result)
+        self.reporter.emit(f"检索完成：{len(result)} 条结果；耗时 {self.timings['total']:.2f} 秒", True)
+        return self.info, result

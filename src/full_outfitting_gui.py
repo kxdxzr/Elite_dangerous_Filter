@@ -167,7 +167,7 @@ def open_window(app):
         return value, want, pages
 
     def render():
-        headers, records = tool.export_table(state['result'], app.localizer.tr)
+        headers, records = tool.export_table(state['result'], app.localizer.tr, lazy=True)
         for field, header in zip(keys, headers):
             tree.heading(field, text=header)
             tree.column(field, width=190 if field in ('name', 'system_name', 'sources') else 140,

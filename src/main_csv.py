@@ -5,7 +5,7 @@ from result_format import format_ly, format_ls, format_population, format_number
 from spansh_filter import field_label
 
 
-def export_table(rows, kind, conditions, language, tr, *, compact_modules=False):
+def export_table(rows, kind, conditions, language, tr, *, compact_modules=False, lazy=False):
     def title_text(label):
         return translate(label, language)
     def text(value):
@@ -129,5 +129,5 @@ def export_table(rows, kind, conditions, language, tr, *, compact_modules=False)
             if condition.get('fresh_days') and field in eng.FRESH_TS_KEY:
                 add_field(eng.FRESH_TS_KEY[field])
 
-    return [title for _, title, _ in columns], [
-        [text(getter(row)) for _, _, getter in columns] for row in rows]
+    records = ([text(getter(row)) for _, _, getter in columns] for row in rows)
+    return [title for _, title, _ in columns], records if lazy else list(records)
