@@ -43,6 +43,24 @@ class OutfittingCatalogTests(unittest.TestCase):
                  for name in ('Rail Gun', 'Enduring Feedback Rail Gun')]
         self.assertEqual(len({tool.variant(item) for item in items}), 2)
 
+    def test_unverified_6d_is_excluded_before_identity_check_only_for_that_spec(self):
+        rows = [dict(name='Mk II Cargo Rack', ed_symbol=f'rack_{size}',
+                     **{'class': size, 'rating': 'D'}) for size in (6, 7, 8)]
+        facts = [dict(row, ed_id=size, category='internal')
+                 for row, size in zip(rows[1:], (7, 8))]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(tool, 'data_file', return_value=str(Path(directory) / 'catalog.json')), \
+                patch.object(tool, 'required_pairs',
+                             return_value={('Mk II Cargo Rack', 7, 'D'), ('Mk II Cargo Rack', 8, 'D')}):
+            result = tool.load(http=lambda *args: dict(results=[dict(modules=rows)]),
+                               archive_fetch=lambda: self.archive([]),
+                               facts_fetch=lambda: facts)
+        self.assertEqual(result['issues'], [])
+        self.assertEqual({item['class'] for item in result['items']}, {7, 8})
+        self.assertEqual(result['module_facts'], facts)
+        self.assertFalse(tool.excluded_unverified_spec(dict(rows[0], rating='E')))
+        self.assertFalse(tool.excluded_unverified_spec(dict(rows[0], name='Cargo Rack')))
+
     def test_ordinary_excludes_brokers_engineer_only_and_armour_but_keeps_power(self):
         for name in ('Guardian FSD Booster', 'Shock Cannon', 'Enhanced Performance Thrusters',
                      'Military Grade Composite'):
@@ -62,6 +80,11 @@ class OutfittingCatalogTests(unittest.TestCase):
             self.assertEqual(result['issues'], [])
             with patch.object(tool.eng, '_http_json', side_effect=AssertionError('network')):
                 self.assertEqual(tool.load()['items'], result['items'])
+                Path(directory, 'catalog.json').unlink()
+                self.assertEqual(tool.load(previous_catalog=result)['items'], result['items'])
+                invalid = dict(result, fingerprint='invalid')
+                with self.assertRaisesRegex(AssertionError, 'network'):
+                    tool.load(previous_catalog=invalid)
             stop = threading.Event()
             stop.set()
             with self.assertRaises(InterruptedError):

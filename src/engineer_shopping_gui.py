@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import filedialog
 
 import engineer_shopping as tool
-from engineer_destinations import CHOICES, destination_choice
+from engineer_destinations import CHOICES, destination_choice, destination_system
 from export_metadata import write_csv_provenance
 from localized_tk import ttk, messagebox, Toplevel
 from powerplay_tool import POWERS, POWER_LABELS, normalize_power
@@ -36,6 +36,17 @@ def open_window(app):
     variables['ignore_carriers'] = tk.BooleanVar(win, value=True)
     variables['ignore_planetary'] = tk.BooleanVar(win, value=False)
     variables['purchases'] = tk.StringVar(win, value='')
+
+    def copy_engineer_system():
+        try:
+            system = destination_system(variables['destination'].get())
+        except ValueError as exc:
+            messagebox.showinfo('提示', str(exc), parent=win)
+            return False
+        win.clipboard_clear()
+        win.clipboard_append(system)
+        return True
+
     route = ttk.LabelFrame(form, text='行程与航程', padding=8)
     route.pack(fill='x', padx=8, pady=6)
     for index, (key, title) in enumerate((('origin', '出发星系'), ('destination', '目标工程师／星系'),
@@ -45,10 +56,18 @@ def open_window(app):
                                          ('landing_pad', '采购站停机坪（可停靠船型）'),
                                          ('pledged_power', '效忠 Power（个人优惠）'))):
         grid_row, grid_column = divmod(index, 3)
-        ttk.Label(route, text=title, wraplength=110).grid(
+        from journal_gui import system_label
+        heading = (system_label(route, title, variables[key]) if key == 'origin'
+                   else ttk.Label(route, text=title, wraplength=110))
+        heading.grid(
             row=grid_row, column=grid_column * 2, sticky='w', padx=4)
         if key == 'destination':
-            entry = ttk.Combobox(route, textvariable=variables[key], values=CHOICES, state='readonly', width=36)
+            destination_cell = ttk.Frame(route)
+            entry = ttk.Combobox(destination_cell, textvariable=variables[key], values=CHOICES, state='readonly', width=36)
+            entry.pack(side='left', fill='x', expand=True)
+            win.copy_engineer_system_button = ttk.Button(destination_cell, text='复制工程师星系名',
+                                                         command=copy_engineer_system)
+            win.copy_engineer_system_button.pack(side='right', padx=(4, 0))
             win.destination_box = entry
         elif key == 'origin':
             entry = ttk.Combobox(route, textvariable=variables[key], width=24)
@@ -65,7 +84,8 @@ def open_window(app):
         else:
             entry = ttk.Entry(route, textvariable=variables[key], width=12)
         entry.configure(width=20)
-        entry.grid(row=grid_row, column=grid_column * 2 + 1, sticky='ew', padx=4, pady=2)
+        (destination_cell if key == 'destination' else entry).grid(
+            row=grid_row, column=grid_column * 2 + 1, sticky='ew', padx=4, pady=2)
         route.columnconfigure(grid_column * 2 + 1, weight=1)
 
     purchase = ttk.LabelFrame(form, text='采购模组／舰载武器', padding=5)
@@ -144,6 +164,25 @@ def open_window(app):
             apply_purchase(row, saved)
         else:
             row.refresh_options()
+        last_name = [row.val.get().strip().casefold()]
+
+        def equipment_changed(*args):
+            name = row.val.get().strip().casefold()
+            if name == last_name[0]:
+                return
+            last_name[0] = name
+            row.v_class.set('')
+            row.v_rating.set('')
+            row._weapon_mode = ''
+            row._sync_spec_display()
+
+        name_trace = row.val.trace_add('write', equipment_changed)
+
+        def dispose_name_trace(event):
+            if event.widget is row.frame:
+                row.val.trace_remove('write', name_trace)
+
+        row.frame.bind('<Destroy>', dispose_name_trace, add='+')
         bind_first_row()
         return row
 
@@ -228,7 +267,7 @@ def open_window(app):
         return tool.export_table(state['result'], app.localizer.language, app.localizer.tr)
 
     def render():
-        headers, records = table()
+        headers, records = tool.display_table(state['result'], app.localizer.language, app.localizer.tr)
         columns = tuple(f'value_{index}' for index in range(len(headers)))
         tree.set_columns(columns)
         for key, title in zip(columns, headers):

@@ -1,4 +1,6 @@
 import copy
+import gzip
+import io
 import threading
 import unittest
 import urllib.error
@@ -7,6 +9,23 @@ from unittest.mock import patch
 import full_outfitting as tool
 import outfitting_catalog as catalog
 import filter_engine as engine
+
+
+class FullOutfittingTransportTests(unittest.TestCase):
+    def test_spansh_accepts_gzip_and_uncompressed_responses(self):
+        class Response(io.BytesIO):
+            def __init__(self, body, encoding):
+                super().__init__(body)
+                self.headers = {'Content-Encoding': encoding}
+
+        raw = b'{"results":[]}'
+        for encoding, body in [('gzip', gzip.compress(raw)), ('', raw)]:
+            with self.subTest(encoding=encoding), \
+                    patch.object(engine.urllib.request, 'urlopen', return_value=Response(body, encoding)) as urlopen, \
+                    patch.object(engine.request_control, 'request', side_effect=lambda url, operation: operation()):
+                self.assertEqual(tool.request_json('https://spansh.co.uk/api/stations/search', {}),
+                                 {'results': []})
+                self.assertEqual(urlopen.call_args.args[0].get_header('Accept-encoding'), 'gzip')
 
 
 class FullOutfittingTests(unittest.TestCase):
@@ -54,7 +73,7 @@ class FullOutfittingTests(unittest.TestCase):
         self.assertFalse(evidence['matched'])
         self.assertIn('AX装备目录不完整，无法确认齐全', evidence['problems'])
 
-    def test_free_hangars_not_required_but_paid_hangars_and_other_free_items_are(self):
+    def test_free_hangars_not_required_but_standard_hangars_and_other_free_items_are(self):
         paid = dict(name='Vessel Hangar', ed_symbol='int_fighterbay_size5_class1',
                     **{'class': 5, 'rating': 'D'})
         free = [dict(paid, ed_symbol=sym) for sym in (
@@ -71,7 +90,7 @@ class FullOutfittingTests(unittest.TestCase):
         evidence = tool.check_station(row, self.criteria, data)
         self.assertEqual(len(evidence['missing']), 2)
 
-    def test_mkii_vessel_and_large_vehicle_hangars_excluded_but_standard_hangars_remain(self):
+    def test_mkii_vessel_required_but_large_vehicle_hangars_excluded(self):
         hangars = [dict(name=name, ed_symbol=sym, **{'class': 5, 'rating': 'D'}) for name, sym in (
             ('Mk II Vessel Hangar', 'int_fighterbaymk2_size5_class1'),
             ('Vessel Hangar', 'int_fighterbay_size5_class1'),
@@ -81,10 +100,13 @@ class FullOutfittingTests(unittest.TestCase):
         data = dict(self.catalog, items=[*self.items, *hangars])
         row = dict(self.row, modules=[*self.items, *hangars[1:]])
         evidence = tool.check_station(row, self.criteria, data)
-        self.assertTrue(evidence['matched'])
-        self.assertEqual(evidence['required'], len(self.items) + 2)
+        self.assertFalse(evidence['matched'])
+        self.assertEqual(len(evidence['missing']), 1)
+        self.assertEqual(evidence['required'], len(self.items) + 3)
+        row['modules'].append(hangars[0])
+        self.assertTrue(tool.check_station(row, self.criteria, data)['matched'])
         row['modules'] = self.items
-        self.assertEqual(len(tool.check_station(row, self.criteria, data)['missing']), 2)
+        self.assertEqual(len(tool.check_station(row, self.criteria, data)['missing']), 3)
 
     def test_universal_controllers_optional_and_both_variants_required_when_enabled(self):
         universal = [dict(name='Universal Multi Limpet Controller',
@@ -407,6 +429,14 @@ class FullOutfittingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tool.request_json('https://spansh.co.uk/api/stations/search', dict(size=500, page=20))
         http.assert_not_called()
+
+    def test_spansh_requests_use_compression_without_changing_other_sources(self):
+        with patch.object(engine, '_http_json', return_value={'results': []}) as http:
+            tool.request_json('https://spansh.co.uk/api/stations/search', {'page': 0})
+            http.assert_called_with('https://spansh.co.uk/api/stations/search', {'page': 0},
+                                    compressed=True)
+            tool.request_json('https://www.edsm.net/api-system-v1/stations/outfitting', None)
+            http.assert_called_with('https://www.edsm.net/api-system-v1/stations/outfitting', None)
 
     def test_merc_coin_equipment_is_optional_and_never_a_power_alias(self):
         base = dict(name='Multi-Cannon', ed_symbol='multicannon', **{'class': 2, 'rating': 'E'})

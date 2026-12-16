@@ -96,7 +96,7 @@ class OutfittingIdentityTests(unittest.TestCase):
                         id='456', market_id=456, modules=[raw], system_controlling_power='Li Yong-Rui',
                         system_power_state='Fortified')}
 
-        def http(url, payload=None):
+        def http(url, payload=None, **kwargs):
             if 'spansh.co.uk' in url:
                 return dict(results=[])
             market = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)['marketId'][0]

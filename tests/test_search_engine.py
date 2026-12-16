@@ -35,6 +35,7 @@ class SearchTests(unittest.TestCase):
         with patch.object(engine, "_http_json", return_value=response) as http:
             rows, _, _ = engine.search("stations", conditions)
         self.assertEqual([r["id"] for r in rows], [2])
+        self.assertTrue(http.call_args.kwargs["compressed"])
         values = http.call_args.args[1]["filters"]["services"][0]["name"]["value"]
         self.assertEqual(values, ["Market", "Shipyard"])
 
@@ -79,7 +80,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(engine.search("stations", [], stop=stop), ([], 0, 0))
             http.assert_not_called()
         stop.clear()
-        def response(*args):
+        def response(*args, **kwargs):
             stop.set()
             return {"count": 1, "results": [{"id": 1}]}
         notes = []
@@ -181,9 +182,18 @@ class SearchTests(unittest.TestCase):
         fo._mem.clear()
         fo._refreshed.update(("stations/ships", "stations/modules"))
         try:
-            with patch.object(fo, "_http_json", side_effect=OSError("offline")):
+            # This checks the bundled offline baseline, not optional records
+            # learned by other tests or a user's existing additive cache.
+            with patch.object(fo, "_http_json", side_effect=OSError("offline")), \
+                    patch.object(fo, '_load_disk', return_value={}), patch.object(fo, '_save_disk'):
                 self.assertEqual(len(fo.get_options("stations", "modules")), 153)
                 self.assertEqual(len(fo.get_options("stations", "ships")), 48)
+            fo._mem.pop('stations/ships', None)
+            with patch.object(fo, '_load_disk', return_value={'stations/ships': ['Cached Test Ship']}), \
+                    patch.object(fo, '_save_disk'):
+                ships = fo.get_options('stations', 'ships')
+                self.assertEqual(len(ships), 49)
+                self.assertIn('Cached Test Ship', ships)
             merged = fo._merge_lists(["A", "b"], ["B", "c"], ["a"])
             self.assertEqual(merged, ["A", "b", "c"])
         finally:
@@ -470,6 +480,14 @@ class SearchTests(unittest.TestCase):
             engine.build_server_payload("systems", conditions), conditions,
             {"a": (0, 0, 0), "b": (60, 0, 0)}, [])
         self.assertEqual(payload["filters"]["x"]["value"], [20, 30])
+
+    def test_midpoint_search_respects_stop_event(self):
+        stop = threading.Event()
+        stop.set()
+        with patch.object(engine, "resolve_ref") as resolve_ref:
+            with self.assertRaises(InterruptedError):
+                engine.midpoint_search("Sol", "Deciat", stop=stop)
+        resolve_ref.assert_not_called()
 
 
 if __name__ == "__main__":

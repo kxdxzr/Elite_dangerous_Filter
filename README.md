@@ -2,6 +2,8 @@
 
 English · [简体中文](README_zh-CN.md) · [Releases](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
+> **Stable release: [v0.1.5](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5)** — HGE candidates, headless JSON CLI, bundled material traders and technology brokers, Journal location, waypoint planning and verified EXE updates. [Notes and limitations](docs/releases/v0.1.5.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [CLI package](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip).
+
 ![Elite Dangerous Filter: combine filters, plan equipment shopping and find your next destination](docs/social-preview.png)
 
 **Your conditions. The right destination.** A desktop tool for finding Elite Dangerous systems and stations using [Spansh](https://spansh.co.uk/) and other public data.
@@ -10,9 +12,11 @@ Combine distance and planet filters, find a station for your equipment list, or 
 
 ## Download and quick start
 
-> **Revision in local preparation: v0.1.4-r1** ([draft notes](docs/releases/v0.1.4-r1.md)). Not published yet; the download below remains the original v0.1.4. Do not expect the revision's changes in that EXE.
+v0.1.5 includes [GitHub Release detection and confirmed automatic EXE replacement](docs/release-updates.md). Windows builds download and verify SHA256, then save conditions, exit, replace and restart with an old-EXE backup. Source runs or missing verification metadata fall back to the release page. Automatic checks do not offer beta updates.
 
-[**Download Windows x64 EXE v0.1.4**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.4/EliteDangerousFilter.exe) · [Release notes](docs/releases/v0.1.4.md) · [All releases and source packages](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+Back up `%LOCALAPPDATA%\EliteDangerousFilter` and retain the previous executable before upgrading. HGE is included in this release; recorded candidates are not live signal guarantees. Material-trader and technology-broker queries are CLI operations, not new GUI windows.
+
+[**Download Windows x64 EXE v0.1.5**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [Python CLI package](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip) · [Release notes](docs/releases/v0.1.5.md) · [All releases and source packages](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
 1. Download `EliteDangerousFilter.exe`. No Python installation or API key required.
 2. Launch it: search systems/stations in the main window, or open a tool under **Extra tools**.
@@ -28,7 +32,7 @@ The EXE is **not code-signed**; Windows may show Unknown publisher or SmartScree
 certutil -hashfile EliteDangerousFilter.exe SHA256
 ```
 
-> Source and published assets can differ. Same-station groups in system searches and separate non-carrier/orbital/planetary station counts are **source-only additions**, not in the linked v0.1.4 EXE. The original release assets have not been replaced; current source also embeds Windows file/product version resources.
+> [v0.1.5 source code](https://github.com/kxdxzr/Elite_dangerous_Filter/tree/v0.1.5) matches the released EXE. The `dev` branch contains changes for the next release.
 
 ## What can you do with it?
 
@@ -43,7 +47,7 @@ For example: find a station selling a specified module within range of two refer
 <details>
 <summary>See the main filter and system-detail editor</summary>
 
-Screenshots here and below were captured on 2026-10-20 from v0.1.4 in Light appearance. Yellow banners mark **offline illustrative fixtures**, not actual stock, missions, claimable systems or verified routes. They do not show later source-only additions.
+Screenshots here and below were captured on 2026-10-20 from the original v0.1.4 in Light appearance. Yellow banners mark **offline illustrative fixtures**, not actual stock, missions, claimable systems or verified routes. They do not show all v0.1.4-r1 changes.
 
 ![Main GUI in English](docs/images/main-gui-en.png)
 
@@ -71,8 +75,13 @@ Unlike a multi-select OR filter, the shopping list requires all requested items 
 
 ### Choose a destination for your next activity
 
+- **EDTools catalogue (development source):** a bundled full pair/RES baseline with local searches, background conditional update checks and user-confirmed updates. Dynamic BGS data still refreshes separately. See [catalogue behavior](docs/edtools-catalogue.md).
+
+- **Multi-objective waypoint planner (development source):** capture up to six independent condition groups, choose A and B, then minimize extra stops before geometric distance within a detour limit. Same-station requirements can share a stop. Optimal only within queried candidates; not jump navigation. See [usage and limitations](docs/waypoint-route.md).
+
 - **Colonisation candidates:** shortlist zero-population, explicitly permit-free, station-free systems by region, nearby populated space, value, planets and rings. A candidate is not a guarantee that the system is claimable.
 - **Pirate hunting (testing):** combine EDTools mission pairs and site records with Spansh factions, controlling Power, source-station access and target rings. Set the minimum mission-faction count to 0 to also search for RES systems outside the mission-pair catalogue. This is not a live mission board.
+- **HGE candidates (v0.1.5):** Find systems by matching [material rules](docs/hge-finder.md) against the controlling faction's allegiance and current states. Filter by population and record age, sort results and copy system names. Candidates do not confirm live signals or guarantee drops.
 
 | Also included | What it helps you find |
 | --- | --- |
@@ -161,7 +170,7 @@ Regenerate the feature covers with `python scripts/render_feature_cover.py` (Pil
 
 - [Detailed search logic](docs/README_search_logic.md) · [Full outfitting](docs/full-outfitting.md) · [Engineer shopping](docs/engineer-shopping.md) · [Discount rules](docs/station-discounts.md)
 - [Language-pack structure and extension guide](docs/localization.md) (Chinese; currently Chinese/English only)
-- [v0.1.4 release notes](docs/releases/v0.1.4.md) · [Release history](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+- [v0.1.5 release notes](docs/releases/v0.1.5.md) · [Release history](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 - Developing other ED tools: [shareable public data/API reference](docs/ed-public-data-api-reference.md) · [complete API development reference](docs/ed-api-reference.md) (Chinese)
 - [Spansh](https://spansh.co.uk/): systems, stations, factions and bodies. [EDSM](https://www.edsm.net/): coordinates and same-market outfitting identity evidence.
 - [EDTools / CMDR VicTic](https://edtools.cc/pve.php): mission pairs and explicit RES/CNB records, not a live mission API. [Inara](https://inara.cz/elite/): rare-goods target-template reference.

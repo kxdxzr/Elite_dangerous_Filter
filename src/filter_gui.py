@@ -178,7 +178,12 @@ class SuggestPopup:
         self.anchor = None
 
     def visible_for(self, widget):
-        return self.win is not None and self.anchor is widget
+        if self.win is None or self.anchor is not widget:
+            return False
+        try:
+            return bool(self.win.winfo_exists())
+        except tk.TclError:
+            return False
 
     def show(self, widget, items, on_pick):
         self.hide()
@@ -409,6 +414,8 @@ class Row:
             self.ref = tk.StringVar(value="Sol")
             self.cb_ref = ttk.Combobox(self.frame, textvariable=self.ref, width=16)
             self.cb_ref.pack(side="left", padx=2)
+            from journal_gui import current_system_button
+            current_system_button(self.frame, self.ref, on_filled=self._journal_reference).pack(side='left', padx=2)
             self.cb_ref.bind("<KeyRelease>", self._on_ref_key)
             self._ref_seq = 0
             self.cb_ref.bind("<<ComboboxSelected>>",
@@ -494,6 +501,18 @@ class Row:
             self.refresh_options()
         ttk.Button(self.controls if self.type == 'field' else self.frame, text="删除", width=6,
                    command=self.destroy).pack(side="right")
+
+    def _journal_reference(self, location):
+        self._ref_vseq = getattr(self, '_ref_vseq', 0) + 1
+        self._ref_seq += 1
+        if getattr(self, '_ref_timer', None):
+            self.frame.after_cancel(self._ref_timer)
+            self._ref_timer = None
+        self.cb_ref['values'] = []
+        self._ref_hits = []
+        SuggestPopup.inst().hide(self.cb_ref)
+        self.ref_info.set('Journal: ' + location.timestamp)
+        self.lbl_ref['foreground'] = ''
 
     # ---- 距离参考点联想 (Inara式): 打字即在下方弹候选 ----
     def _on_ref_key(self, event):
@@ -1106,6 +1125,14 @@ class App:
         route_bar.pack(fill='x')
         ttk.Button(route_bar, text='工程师途中采购', command=self.engineer_shopping_window).pack(side='left', padx=4)
         ttk.Button(route_bar, text='查找满配件空间站', command=self.full_outfitting_window).pack(side='left', padx=4)
+        ttk.Button(route_bar, text='HGE 可能星系查找器', command=self.hge_window).pack(side='left', padx=4)
+        ttk.Button(route_bar, text='多目标途经规划', command=self.waypoint_route_window).pack(side='left', padx=4)
+        from release_updates import UpdateChecker, should_auto_check
+        self.update_button = ttk.Button(route_bar, text='检查更新', command=lambda: self.update_checker.check())
+        self.update_button.pack(side='right', padx=4)
+        self.update_status = tk.StringVar(root, value='')
+        ttk.Label(route_bar, textvariable=self.update_status).pack(side='right')
+        self.update_checker = UpdateChecker(self, self.update_button, self.update_status)
 
         self.hint_var = tk.StringVar(
             value="第三格可下拉/打字联想/点“选值…”多选 (选项≤30个直接下拉)。船/模块名打字联想+自动纠错，行内自带新鲜度选择。")
@@ -1160,6 +1187,9 @@ class App:
         self.restore_session()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(1500, self._autosave_session)
+        # Only packaged interactive launches auto-check; tests/source stay offline.
+        if should_auto_check(getattr(sys, 'frozen', False), sys.argv):
+            self.root.after(3000, lambda: self.update_checker.check(manual=False))
 
     def copy_result_system(self):
         def system_name(item):
@@ -1391,6 +1421,15 @@ class App:
         for values in records:
             self.tree.insert('', 'end', values=values)
 
+    def _append_main_results(self, rows):
+        """Main-thread only: append verified rows without rebuilding the table."""
+        from main_csv import export_table
+        self.results.extend(rows)
+        _, records = export_table(rows, self._result_kind, self._result_conditions,
+                                  self.localizer.language, self.localizer.tr)
+        for values in records:
+            self.tree.insert('', 'end', values=values)
+
     def bind_tool_state(self, key, window, variables, before_collect=None):
         """统一保存辅助窗口；关子窗口和关主窗口都能保存当前参数。"""
         saved = self._tool_states.get(key, {})
@@ -1446,12 +1485,17 @@ class App:
         if d:
             self._apply_state(d)
 
-    def on_close(self):
+    def on_close(self, before_destroy=None):
         if not self.save_session():
             messagebox.showerror("会话保存失败", f"未关闭程序，请检查目录权限后重试。\n{SESSION_FILE}", parent=self.root)
             return
-        self._closing = True
         fo.save_module_specs()
+        if before_destroy is not None:
+            before_destroy()
+        self._closing = True
+        stop = getattr(self, "_stop", None)
+        if stop is not None:
+            stop.set()
         self.root.destroy()
 
     def load(self):
@@ -1512,28 +1556,49 @@ class App:
             self.tree.delete(*self.tree.get_children())
         self._result_conditions = conds
         self._result_kind = kind
+        self.render_main_results()
+        search_stop = self._stop
+        pending_results, pending_lock = [], threading.Lock()
+        delivery = {'queued': False}
+
+        def drain_results():
+            with pending_lock:
+                batch = pending_results[:]
+                pending_results.clear()
+                delivery['queued'] = False
+            if self._stop is search_stop:
+                self._append_main_results(batch)
+
+        def receive_results(batch):
+            with pending_lock:
+                pending_results.extend(batch)
+                if delivery['queued']:
+                    return
+                delivery['queued'] = True
+            self._post(self.root, drain_results)
         if not hasattr(self, '_search_progress'):
             self._search_progress = SearchProgress(self.prog, self.prog_pct, self.localizer)
         self._search_progress.begin(continuing)
 
         def work():
             try:
+                work_conds = copy.deepcopy(conds)
                 corr = []
                 notes = []
                 rows, total, scanned = eng.search(
-                    kind, conds, want=want, max_pages=maxpages,
+                    kind, work_conds, want=want, max_pages=maxpages,
                     progress=lambda msg, info=None: self._post(
                         self.root, self._apply_progress, msg, info or {}),
                     corrections=corr,
-                    stop=self._stop, notes=notes, resume=self._main_checkpoint)
-                self.results = rows
+                    stop=search_stop, notes=notes, resume=self._main_checkpoint,
+                    on_results=receive_results)
                 # 反哺规格学习库: 结果行里的在售条目自带 (name, class, rating)
                 for r in rows:
                     fo.learn_module_specs(r.get("modules"))
                 fo.save_module_specs()
                 # 把纠正应用回界面条件 (距离参考点 + 船/模块值段落), 展示用纠正后的值
                 for old, new in corr:
-                    for c in conds:
+                    for c in work_conds:
                         if c.get("type") == "distance":
                             if c.get("ref_system") == old:
                                 c["ref_system"] = new
@@ -1544,11 +1609,14 @@ class App:
                             c["text"] = new
                 # 展示用归一化副本 (规格解析为整数/大写, 与引擎口径一致)
                 try:
-                    dconds = eng.normalize_conditions(kind, conds)
+                    dconds = eng.normalize_conditions(kind, work_conds)
                 except (ValueError, eng.Contradiction):
-                    dconds = conds
+                    dconds = work_conds
 
                 def show():
+                    if self._stop is not search_stop:
+                        return
+                    self.results = list(rows)
                     for old, new in corr:
                         for rr in self.rows:
                             if not rr.frame.winfo_exists():
@@ -1683,6 +1751,14 @@ class App:
         from engineer_shopping_gui import open_window
         return open_window(self)
 
+    def waypoint_route_window(self):
+        from waypoint_route_gui import open_window
+        return open_window(self)
+
+    def hge_window(self):
+        from hge_gui import open_window
+        return open_window(self)
+
     def carrier_parking_window(self):
         win = Toplevel(self.root)
         win.title("航母车位查找")
@@ -1693,6 +1769,8 @@ class App:
         reference = tk.StringVar(value="Sol")
         cb = ttk.Combobox(controls, textvariable=reference, width=24)
         cb.pack(side="left", padx=4)
+        from journal_gui import current_system_button
+        current_system_button(controls, reference).pack(side='left', padx=4)
         attach_system_suggest(cb, reference)
         radius = tk.StringVar(value="30")
         pages = tk.StringVar(value="20")
@@ -1822,11 +1900,12 @@ class App:
         """两系中点工具: 输入 A、B, 找离中点最近的星系。"""
         win = Toplevel(self.root)
         win.title("两系中点 - 离中点最近的星系")
-        win.geometry("780x560")
+        win.geometry("960x560")
         frm = ttk.Frame(win, padding=8)
         frm.pack(fill="x")
-        ttk.Label(frm, text="A星系").grid(row=0, column=0, sticky="e")
         va = tk.StringVar(value="Sol")
+        from journal_gui import system_label
+        system_label(frm, 'A星系', va).grid(row=0, column=0, sticky='e')
         cba = ttk.Combobox(frm, textvariable=va, width=26)
         cba.grid(row=0, column=1, padx=4, pady=2)
         attach_system_suggest(cba, va)

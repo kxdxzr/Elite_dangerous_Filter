@@ -80,18 +80,21 @@ def indexes(facts):
     return by_id, by_symbol
 
 
-def canonical_catalog(catalog, facts, ordinary, restricted):
+def canonical_catalog(catalog, facts, ordinary, restricted, excluded=None):
     """Use numeric IDs, not a union of stale class/rating descriptions."""
     result = dict(catalog)
     _, by_symbol = indexes(facts)
     regular, unresolved = {}, []
     for old in catalog['items']:
+        if excluded and excluded(old):
+            continue
         choices = [item for item in by_symbol.get(symbol(old), []) if item['category'] != 'mercgear']
         if len(choices) != 1:
             unresolved.append((old.get('name'), old.get('class'), old.get('rating')))
             continue
         item = choices[0]
-        if ordinary(item['name']) and not restricted(item['name'], item['class']):
+        if (ordinary(item['name']) and not restricted(item['name'], item['class'])
+                and not (excluded and excluded(item))):
             regular[item['ed_id']] = dict(item)
     result.update(items=list(regular.values()), module_facts=facts, identity_revision=REVISION,
                   special_items=[dict(item) for item in facts if item['category'] == 'mercgear'],

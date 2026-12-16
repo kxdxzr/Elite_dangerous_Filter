@@ -9,6 +9,8 @@ from unittest.mock import patch
 import full_outfitting as tool
 import outfitting_snapshot as snapshots
 
+FETCH_EXTRA = snapshots.fetch_extra_station
+
 
 class OutfittingSnapshotTests(unittest.TestCase):
     def setUp(self):
@@ -25,6 +27,12 @@ class OutfittingSnapshotTests(unittest.TestCase):
                      dict(name='Two', system_name='Far', type='Orbis Starport', distance=100, modules=[self.item],
                           system_x=100, system_y=0, system_z=0)]
         self.fetched = dict(complete=True, rows=copy.deepcopy(self.rows), scanned=200, notes=[])
+        self.extra = dict(name='Jaques Station', system_name='Colonia', type='Orbis Starport',
+                          distance=22000, system_x=22000, system_y=0, system_z=0,
+                          modules=[self.item])
+        extra = patch.object(snapshots, 'fetch_extra_station', side_effect=lambda **kwargs: copy.deepcopy(self.extra))
+        extra.start()
+        self.addCleanup(extra.stop)
 
     def build(self, criteria=None, **options):
         with patch.object(snapshots.catalogue, 'load', return_value=copy.deepcopy(self.catalog)), \
@@ -42,7 +50,7 @@ class OutfittingSnapshotTests(unittest.TestCase):
         self.assertFalse(used.ax_weapons)
         self.assertFalse(used.special_equipment)
         self.assertEqual(fetch.call_args.kwargs['want'], 10001)
-        self.assertEqual(len(snapshots.read()['rows']), 2)
+        self.assertEqual(len(snapshots.read()['rows']), 3)
         self.assertEqual(len(result['rows']), 1)
         self.assertEqual(result['criteria'], vars(criteria))
 
@@ -104,7 +112,49 @@ class OutfittingSnapshotTests(unittest.TestCase):
         self.fetched['complete'] = True
         self.fetched['rows'] = self.fetched['rows'][:1]
         self.build(refresh=True)
-        self.assertEqual(len(snapshots.read()['rows']), 1)
+        self.assertEqual(len(snapshots.read()['rows']), 2)
+
+    def test_refresh_passes_previous_catalog_but_fetches_new_inventory(self):
+        self.build()
+        previous_catalog = snapshots.read()['catalog']
+        with patch.object(snapshots.catalogue, 'load', return_value=copy.deepcopy(self.catalog)) as load, \
+                patch.object(tool, 'search', return_value=copy.deepcopy(self.fetched)) as fetch:
+            snapshots.search(tool.build_criteria('Sol', 500), refresh=True)
+        self.assertEqual(load.call_args.kwargs['previous_catalog'], previous_catalog)
+        fetch.assert_called_once()
+
+    def test_extra_station_is_filtered_and_uses_actual_stock(self):
+        criteria = tool.build_criteria('Colonia', 50)
+        with patch.object(tool, 'request_json', return_value=dict(results=[
+                dict(name='Colonia', x=22000, y=0, z=0)])):
+            result, _ = self.build(criteria)
+        self.assertEqual([r['name'] for r in result['rows']], ['Jaques Station'])
+        self.assertEqual(result['rows'][0]['distance'], 0)
+        snapshot = snapshots.read()
+        snapshot['rows'][-1]['modules'] = []
+        result = snapshots.filter_snapshot(snapshot, criteria, reference_coords=(22000, 0, 0))
+        self.assertEqual(result['rows'], [])
+
+    def test_extra_station_failure_does_not_replace_existing_snapshot(self):
+        self.build()
+        path = Path(snapshots.data_file(snapshots.NAME))
+        before = path.read_bytes()
+        with patch.object(snapshots, 'fetch_extra_station', side_effect=ValueError('missing')):
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                self.build(refresh=True)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_exact_station_lookup_not_regional_scan(self):
+        with patch.object(tool, 'request_json', return_value=dict(results=[self.extra])) as request:
+            self.assertEqual(FETCH_EXTRA()['name'], 'Jaques Station')
+        payload = request.call_args.args[1]
+        self.assertEqual(payload['filters']['system_name']['value'], 'Colonia')
+        self.assertEqual(payload['filters']['name']['value'], 'Jaques Station')
+        self.assertNotIn('distance', payload['filters'])
+        with patch.object(tool, 'request_json', return_value=dict(results=[
+                dict(self.extra, system_name='Other')])):
+            with self.assertRaises(ValueError):
+                FETCH_EXTRA()
 
     def test_local_filter_keeps_missing_stricter_inventory_out_and_does_not_mutate_snapshot(self):
         self.build()

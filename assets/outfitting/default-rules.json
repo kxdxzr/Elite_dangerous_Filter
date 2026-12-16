@@ -1,0 +1,10 @@
+{
+  "unverified_exclusions": [
+    {
+      "name": "Mk II Cargo Rack",
+      "class": 6,
+      "rating": "D",
+      "reason": "Observed specification could not be mapped to a verified identity."
+    }
+  ]
+}

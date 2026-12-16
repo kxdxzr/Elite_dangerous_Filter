@@ -5,7 +5,7 @@ from result_format import format_ly, format_ls, format_population, format_number
 from spansh_filter import field_label
 
 
-def export_table(rows, kind, conditions, language, tr):
+def export_table(rows, kind, conditions, language, tr, *, compact_modules=False):
     def title_text(label):
         return translate(label, language)
     def text(value):
@@ -101,7 +101,8 @@ def export_table(rows, kind, conditions, language, tr):
                 label = title_text('命中舰船' if field == 'ships' else '命中模组')
                 attributes = [('name', label)]
                 if field == 'modules':
-                    attributes += [('class', title_text('等级')), ('rating', title_text('级别'))]
+                    attributes += ([('specification', title_text('规格'))] if compact_modules else
+                                   [('class', title_text('等级')), ('rating', title_text('级别'))])
                     if condition.get('weapon_mode'):
                         attributes += [('weapon_mode', title_text('武器支架'))]
                 if condition.get('discounted') is True:
@@ -116,6 +117,10 @@ def export_table(rows, kind, conditions, language, tr):
                             if attribute == 'weapon_mode' and isinstance(item, dict):
                                 from weapon_mounts import item_mount
                                 value = item_mount(item)
+                            if attribute == 'specification' and isinstance(item, dict):
+                                value = (f"{item['class']}{item['rating']}"
+                                         if item.get('class') is not None and item.get('rating') is not None
+                                         else None)
                             values.append(text(value))
                         return '; '.join(dict.fromkeys(values)) or None
                     add(('sale', index, attribute), message('csv.indexed', language, title=title, index=index), sale_value)

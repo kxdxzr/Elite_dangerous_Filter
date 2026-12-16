@@ -41,6 +41,13 @@ class CatalogUpdateTests(unittest.TestCase):
         self.assertEqual(updates.read_package()['version'], '2026.10.21.1')
         self.assertEqual(updates.rollback(), '2026.10.20.1')
 
+    def test_second_rollback_returns_to_original_catalogue(self):
+        self.install(package())
+        self.install(package('2026.10.21.1'))
+        self.assertEqual(updates.rollback(), '2026.10.20.1')
+        self.assertEqual(updates.rollback(), '内置目录')
+        self.assertIsNone(updates.read_package())
+
     def test_bad_hash_and_incompatible_package_leave_active_unchanged(self):
         self.install(package())
         before = Path(updates.data_file(updates.ACTIVE)).read_bytes()
@@ -73,6 +80,27 @@ class CatalogUpdateTests(unittest.TestCase):
                 data['entries'] = []
             with self.subTest(change=change), self.assertRaises(ValueError):
                 updates.validate(data)
+
+    def test_engine2_unverified_exclusions_are_data_driven_and_validated(self):
+        data = package()
+        data['engine'] = 2
+        data['unverified_exclusions'] = [
+            dict(name='New Ordinary Module', reason='Pending identity review',
+                 **{'class': 2, 'rating': 'A'})]
+        catalog_data = updates.as_catalog(updates.validate(data))
+        self.assertEqual(catalog_data['release_engine'], 2)
+        evidence = tool.check_station(dict(type='Orbis Starport', modules=[data['module_facts'][1]]),
+                                      tool.build_criteria('Sol', 500), catalog_data)
+        self.assertTrue(evidence['matched'])
+        self.assertEqual(evidence['required'], 1)
+        invalid = copy.deepcopy(data)
+        invalid['unverified_exclusions'][0]['reason'] = ''
+        with self.assertRaises(ValueError):
+            updates.validate(invalid)
+        invalid = copy.deepcopy(data)
+        invalid['engine'] = 1
+        with self.assertRaises(ValueError):
+            updates.validate(invalid)
 
     def test_future_names_use_release_groups_not_old_allowlist(self):
         data = updates.as_catalog(package())

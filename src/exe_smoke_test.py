@@ -13,11 +13,17 @@ def run(gui, report_path):
         import field_options as fo
         import powerplay_gui
         import rare_goods
+        import edtools_snapshot
         from runtime_paths import data_directory
 
         # 只验证加载和控件，不发起网络查询。
         fo.prefetch_common = lambda *args, **kwargs: None
         fo.get_options = lambda kind, field: list(fo.BUNDLED_OPTIONS.get(f"{kind}/{field}", []))
+        edtools_snapshot.check = lambda **kwargs: dict(status='recent')
+        baseline = edtools_snapshot.read('bundled')
+        assert baseline is not None, 'Bundled EDTools catalogue is missing or invalid'
+        catalogue_counts = {url: len(record['data']) for url, record in baseline['resources'].items()}
+        assert all(catalogue_counts.values())
         root = gui.tk.Tk()
         root.withdraw()
         callback_errors = []
@@ -46,7 +52,17 @@ def run(gui, report_path):
         assert tuple(pve.control_widgets['min_factions']['values']) == tuple(str(n) for n in range(9))
         assert pve.title() == "海盗任务查找器"
         colony = app.colonisation_window()
+        hge = app.hge_window()
+        assert hge.title() == 'HGE 可能星系查找器'
+        assert str(hge.control_widgets['population']['state']) == 'readonly'
+        assert str(hge.control_widgets['freshness']['state']) == 'readonly'
+        assert not hge.session_variables['require_manufactured_trader'].get()
+        assert not hasattr(hge, 'export_csv')
         shopping = app.engineer_shopping_window()
+        waypoint = app.waypoint_route_window()
+        assert waypoint.title() == '多目标途经规划'
+        from route_geometry import Envelope
+        assert Envelope((0, 0, 0), (10, 0, 0), 12).contains((5, 0, 0))
         assert 'assume_max_rank' not in shopping.session_variables
         assert any(value.startswith('Jerome Archer') for value in shopping.pledged_power_box['values'])
         outfitting = app.full_outfitting_window()
@@ -84,6 +100,11 @@ def run(gui, report_path):
         assert button(shopping, '复制站名').cget('text') == '复制站名'
         shopping.session_variables['origin'].set('LHS 336')
         shopping.session_variables['destination'].set('Didi Vatermann — Leesti')
+        from unittest.mock import patch
+        with patch.object(shopping, 'clipboard_clear') as clear, patch.object(shopping, 'clipboard_append') as append:
+            shopping.copy_engineer_system_button.invoke()
+            clear.assert_called_once()
+            append.assert_called_once_with('Leesti')
         shopping.purchase_row.val.set('Shield Booster')
         shopping.purchase_row.v_spec.set('0A')
         shopping.add_purchase(dict(value='Plasma Accelerator', module_spec='2C'))
@@ -103,6 +124,10 @@ def run(gui, report_path):
                        dict(name='Shop 2', system_name='Sol', distance_to_arrival=2)]
         app._result_kind = 'stations'
         app._result_conditions = [dict(field='distance_to_arrival', op='<', text=100)]
+        app.render_main_results()
+        app._append_main_results([dict(name='Streamed', system_name='Sol', distance_to_arrival=15)])
+        assert len(app.tree.get_children()) == 3
+        app.results.pop()
         app.render_main_results()
         app.tree.sort_by('value_2')
         assert app.tree.set(app.tree.get_children()[0], 'name') == 'Shop 2'
@@ -124,6 +149,7 @@ def run(gui, report_path):
         assert mount_row.cb_spec._display.get() == '2D (Gimballed)'
         assert outfitting.title() == 'Find fully outfitted stations'
         assert colony.title() == "Colonisation candidate finder"
+        assert hge.title() == 'HGE candidate system finder'
         assert button(colony, '查询').cget('text') == 'Search'
         assert button(shopping, '查询').cget('text') == 'Search'
         assert button(shopping, '复制站名').cget('text') == 'Copy station name'
@@ -164,6 +190,7 @@ def run(gui, report_path):
             licence = Path(sys._MEIPASS) / 'LICENSE'
             assert 'GNU GENERAL PUBLIC LICENSE' in licence.read_text(encoding='utf-8')
         report.update(ok=True, version=PROJECT_VERSION, shopping_items=len(shopping.purchase_rows),
+                      edtools_catalogue=catalogue_counts, waypoint_window=True, incremental_results=True,
                       display=dict(dpi_awareness=awareness, pixels_per_inch=round(root.winfo_fpixels('1i'), 2),
                                    ui_font_family=root.tk.call('font', 'actual', 'TkDefaultFont', '-family')),
                       appearance_modes=['system', 'light', 'dark'],

@@ -2,6 +2,8 @@
 
 [English](README.md) · 简体中文 · [发行版本](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
+> **正式版：[v0.1.5](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/tag/v0.1.5)** — HGE 候选、headless JSON CLI、内置材料商与科技商目录、Journal 位置、途经路线和校验式 EXE 更新。[功能及限制](docs/releases/v0.1.5.md) · [EXE](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [CLI 包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip)。
+
 ![Elite Dangerous Filter：组合条件筛选、装备采购与活动选址](docs/social-preview-zh.png)
 
 **组合你的条件，找到合适的目的地。** 基于 [Spansh](https://spansh.co.uk/) 等公开数据的 Elite Dangerous 星系与空间站筛选桌面工具。
@@ -10,9 +12,11 @@
 
 ## 下载与快速开始
 
-> **本地准备中的修订版：v0.1.4-r1**（[修订说明草稿](docs/releases/v0.1.4-r1.md)）。尚未发布；下方仍为原版 v0.1.4 下载，其 EXE 不包含此次修订。
+v0.1.5 包含：[GitHub Release 检测与确认后自动替换更新](docs/release-updates.md)。Windows EXE 支持下载、SHA256 校验、保存条件后退出替换并重启，保留旧 EXE 备份；源码运行或缺少校验证据时改为打开发布页。自动检查不提供 beta 更新。
 
-[**下载 Windows x64 EXE v0.1.4**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.4/EliteDangerousFilter.exe) · [发布说明](docs/releases/v0.1.4.md) · [全部版本与源码包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+升级前请备份 `%LOCALAPPDATA%\EliteDangerousFilter` 并保留旧 EXE。本版已包含 HGE；候选来自记录，不保证实时信号。材料商与科技商查询为 CLI 功能，没有新增对应 GUI 窗口。
+
+[**下载 Windows x64 EXE v0.1.5**](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter.exe) · [Python CLI 包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases/download/v0.1.5/EliteDangerousFilter-CLI.zip) · [发布说明](docs/releases/v0.1.5.md) · [全部版本与源码包](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 
 1. 下载 `EliteDangerousFilter.exe`，无需安装 Python，无需 API key。
 2. 双击运行；主界面查询星系／空间站，其他工具在 **额外功能** 中打开。
@@ -28,9 +32,11 @@ EXE **未做代码签名**，Windows 可能提示“未知发布者”或 SmartS
 certutil -hashfile EliteDangerousFilter.exe SHA256
 ```
 
-> 源码分支与已发布附件不一定完全一致。星系查询中的同站条件组，以及非航母／轨道站／地表站分类数量，**目前仅在源码中，尚未包含在上方 v0.1.4 EXE 中**。原发行附件未替换；当前源码也已补充 Windows 文件／产品版本资源。
+> 正式版 EXE 对应 [v0.1.5 源码](https://github.com/kxdxzr/Elite_dangerous_Filter/tree/v0.1.5)。`dev` 分支包含下一版本的开发中改动。
 
 ## 可以用它做什么？
+
+**HGE 可能星系查找器（v0.1.5）：** 按[材料规则](docs/hge-finder.md)核对控制派系的阵营和当前状态，支持按人口与星系记录时效筛选、排序结果和复制星系名。候选结果不代表实时信号，也不保证掉落。
 
 ### 组合条件，不再逐项人工核对
 
@@ -43,7 +49,7 @@ certutil -hashfile EliteDangerousFilter.exe SHA256
 <details>
 <summary>查看主界面与星系详细条件编辑器</summary>
 
-本节及下文截图均于 2026-10-20 拍摄自 v0.1.4 浅色界面。黄色提示标明**离线演示数据**，不代表实际库存、任务、可认领星系或已验证航线，也不包含后续仅源码新增的条件。
+本节及下文截图均于 2026-10-20 拍摄自原版 v0.1.4 浅色界面。黄色提示标明**离线演示数据**，不代表实际库存、任务、可认领星系或已验证航线，也不包含 v0.1.4-r1 的全部界面变化。
 
 ![主界面](docs/images/main-gui.png)
 
@@ -70,6 +76,10 @@ certutil -hashfile EliteDangerousFilter.exe SHA256
 </details>
 
 ### 为下一次活动选个好去处
+
+- **EDTools 清单（开发源码）：**内置完整配对／RES 清单，本地查询不再按小时重新下载；进入海盗工具后台检查变化，用户确认后更新，动态 BGS 资料仍单独刷新。参见[本地清单说明](docs/edtools-catalogue.md)。
+
+- **多目标途经规划（仅开发源码）：**从主界面添加最多六组独立条件，规划 A 到 B 之间分别满足各组要求的地点。优先最少额外停靠，其次最短几何路程，支持绕路上限与同站合并。仅对本次候选集优化，不是逐跳导航。参见[用法与限制](docs/waypoint-route.md)。
 
 - **殖民候选：**按区域、附近有人星系、价值、天体与星环，筛选零人口、明确免许可、无站点的星系。候选不等于一定可认领。
 - **海盗任务选址（测试中）：**把 EDTools 任务配对与地点记录，和 Spansh 派系、控制 Power、来源站通达性及目标星环结合。最少任务派系数设为 0 时，还可检索任务配对清单以外的 RES 星系；不读取实时任务板。
@@ -161,7 +171,7 @@ python -m PyInstaller --noconfirm --clean EliteDangerousFilter.spec
 
 - [详细检索逻辑](docs/README_检索逻辑.md) · [满配件工具](docs/full-outfitting.md) · [工程师采购](docs/engineer-shopping.md) · [折扣规则](docs/station-discounts.md)
 - [语言包结构与扩展说明](docs/localization.md)（目前仅启用中英文）
-- [v0.1.4发布说明](docs/releases/v0.1.4.md) · [历史发行版本](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
+- [v0.1.5 发布说明](docs/releases/v0.1.5.md) · [历史发行版本](https://github.com/kxdxzr/Elite_dangerous_Filter/releases)
 - 开发其他 ED 工具：[公开数据源速查（可独立分享）](docs/ed-public-data-api-reference.md) · [完整 API 开发参考](docs/ed-api-reference.md)
 - [Spansh](https://spansh.co.uk/)：星系、站点、派系与天体数据；[EDSM](https://www.edsm.net/)：坐标与同市场配件身份补证。
 - [EDTools／CMDR VicTic](https://edtools.cc/pve.php)：任务配对与明确 RES／CNB 地点记录，非实时任务 API；[Inara](https://inara.cz/elite/)：稀有商品目标模板参考。
